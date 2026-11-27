@@ -57,6 +57,8 @@ GVData* PGVSharedData = &StaticGVSharedData;
 
 //引入悬浮按钮头文件
 #include "FloatButton.h"
+// 主线程安全的自绘弹窗（必须早于 FloatMenu.h / h5gg.h，供其 alert 使用）
+#include "H5GGAlert.h"
 //引入悬浮菜单头文件
 #include "FloatMenu.h"
 
@@ -430,6 +432,14 @@ FloatMenu* initFloatMenu(UIWindow* win)
 
 void showFloatWindowContinue(bool show)
 {
+    // [线程安全] 该函数全程构建/移动 UIKit 视图，必须主线程执行；
+    // JS 桥接线程（WebThread）直接调用会触发
+    // "These UI changes are not supported off the main thread" 崩溃。
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ showFloatWindowContinue(show); });
+        return;
+    }
+
     if(!floatWindow) {
         
         // [重构] 使用 VansonMod 风格原生 TabBar 控制器作为 rootVC（继承 FloatController 旋转逻辑）

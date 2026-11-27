@@ -602,6 +602,291 @@ public:
         else { FirstScan(range, target, type); firstScanDone = true; }
     }
 
+    // =====================================================================
+    // 字符串搜索（新增）：UTF-8 / UTF-16LE，可选大小写敏感
+    //   结果类型统一记为 0，由上层 lastSearchType=@"STR" 决定格式化方式
+    // =====================================================================
+    bool MatchString(const uint8_t* p, const void* pat, size_t len, bool caseSensitive)
+    {
+        if (caseSensitive) return memcmp(p, pat, len) == 0;
+        const uint8_t* a = p;
+        const uint8_t* b = (const uint8_t*)pat;
+        for (size_t i = 0; i < len; i++) {
+            uint8_t ca = a[i], cb = b[i];
+            if (ca >= 'A' && ca <= 'Z') ca = (uint8_t)(ca + 32);
+            if (cb >= 'A' && cb <= 'Z') cb = (uint8_t)(cb + 32);
+            if (ca != cb) return false;
+        }
+        return true;
+    }
+
+    // 统计单块缓冲内的字符串命中位置
+    size_t ScanStringMatches(uint64_t buffer, size_t size, const void* pat, size_t len,
+                             bool caseSensitive, vector<uint32_t>& out,
+                             uint64_t regionBase, size_t limit)
+    {
+        if (len == 0 || size < len) return 0;
+        size_t count = 0;
+        const uint8_t* base = (const uint8_t*)buffer;
+        const uint8_t* end = base + size - len;
+        const uint8_t first = ((const uint8_t*)pat)[0];
+        const uint8_t firstLower = (first >= 'A' && first <= 'Z') ? (uint8_t)(first + 32) : first;
+
+        const uint8_t* p = base;
+        while (p <= end) {
+            // 首字节快速过滤，未命中直接跳过（大幅提速）
+            if (caseSensitive) {
+                const uint8_t* q = (const uint8_t*)memchr(p, first, (size_t)(end - p) + 1);
+                if (!q) break;
+                p = q;
+            } else {
+                const uint8_t* scan = p;
+                while (scan <= end && *scan != first && *scan != firstLower) scan++;
+                if (scan > end) break;
+                p = scan;
+            }
+            if (MatchString(p, pat, len, caseSensitive)) {
+                out.push_back((uint32_t)(p - base));   // 块内偏移，调用方叠加块起点
+                if (++count >= limit) break;
+            }
+            p++;
+        }
+        return count;
+    }
+
+    void FirstScanString(AddrRange range, const void* pat, size_t len, bool caseSensitive)
+    {
+        vm_size_t regionSize = 0;
+        vm_address_t regionBase = range.start;
+        natural_t depth = 1;
+
+        while (regionBase < range.end && regions.size() < kJJMaxRegions) {
+            regionBase += regionSize;
+            struct vm_region_submap_info_64 info = {0};
+            mach_msg_type_number_t infoCnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t kr = vm_region_recurse_64(task, &regionBase, &regionSize,
+                                                    &depth, (vm_region_info_t)&info, &infoCnt);
+            if (kr != KERN_SUCCESS) break;
+            if (info.is_submap) { regionSize = 0; depth++; continue; }
+
+            uint64_t rb = regionBase, rs = regionSize;
+            if (rb >= range.end) break;
+            if (rb + rs > range.end) rs = range.end - rb;
+            if (rb + rs <= range.start) continue;
+            if (!(info.protection & VM_PROT_WRITE)) continue;
+            if (rs == 0) break;
+            regions[rb] = rs;
+        }
+
+        for (map<uint64_t,uint64_t>::iterator it = regions.begin(); it != regions.end(); ++it) {
+            if (resultLimitHit) break;
+            RegionAccessor accessor(task);
+            if (!accessor.open(it->first, it->second)) continue;
+
+            result_region* newRegion = NULL;
+            size_t pos = 0;
+            vector<uint32_t> hits;          // 复用，避免每块反复分配
+            hits.reserve(1024);
+            while (pos + len <= it->second) {
+                size_t available = 0;
+                const uint8_t* p = accessor.data(pos, len, &available);
+                if (!p) break;
+
+                hits.clear();
+                ScanStringMatches((uint64_t)p, available, pat, len, caseSensitive, hits, 0, 4096);
+                if (!hits.empty()) {
+                    if (!newRegion) newRegion = new result_region(it->first, (size_t)it->second);
+                    for (size_t i = 0; i < hits.size(); i++) {
+                        uint64_t address = it->first + pos + hits[i];
+                        if (address < range.start || address + len > range.end) continue;
+                        newRegion->slides.push_back((uint32_t)(pos + hits[i]));
+                        result->count++;
+                        if (result->count >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                    if (resultLimitHit) break;
+                }
+                // 推进：留 len-1 重叠，避免跨块漏匹配
+                size_t step = available >= len ? available - len + 1 : 1;
+                if (step == 0) step = 1;
+                pos += step;
+            }
+            if (newRegion) { newRegion->slides.shrink_to_fit(); result->regions.push_back(newRegion); }
+        }
+    }
+
+    void ScanAgainString(const void* pat, size_t len, bool caseSensitive)
+    {
+        size_t newCount = 0;
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* region = result->regions[i];
+            result_region* newRegion = NULL;
+            RegionAccessor accessor(task);
+            if (accessor.open(region->region_base, region->region_size)) {
+                for (size_t j = 0; j < region->slides.size(); j++) {
+                    uint32_t slide = region->slides[j];
+                    size_t available = 0;
+                    const uint8_t* p = accessor.data(slide, len, &available);
+                    if (!p || available < len) continue;
+                    if (MatchString(p, pat, len, caseSensitive)) {
+                        if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
+                        newRegion->slides.push_back(slide);
+                        newCount++;
+                        if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                }
+            }
+            delete region;
+            result->regions[i] = newRegion;
+            if (newRegion) newRegion->slides.shrink_to_fit();
+            if (resultLimitHit) break;
+        }
+        result->regions.erase(remove(result->regions.begin(), result->regions.end(), (result_region*)NULL),
+                              result->regions.end());
+        result->regions.shrink_to_fit();
+        result->count = newCount;
+    }
+
+    // 对外：字符串搜索（auto refine）
+    void JJScanString(AddrRange range, const void* pat, size_t len, bool caseSensitive)
+    {
+        if (!pat || len == 0) return;
+        lastNumberType = 0;
+        resultLimitHit = false;
+        if (firstScanDone) ScanAgainString(pat, len, caseSensitive);
+        else { FirstScanString(range, pat, len, caseSensitive); firstScanDone = true; }
+    }
+
+    // 读取字符串结果（最多 maxLen 字节，遇 0 截止）
+    size_t JJReadString(char* buf, uint64_t addr, size_t maxLen)
+    {
+        if (!buf || maxLen == 0) return 0;
+        if (!readMemory(buf, addr, maxLen)) return 0;
+        size_t n = 0;
+        while (n < maxLen && buf[n] != 0) n++;
+        return n;
+    }
+
+    // =====================================================================
+    // 联合（分组）搜索：连续 N 个同类型值一次性匹配
+    //   pattern 为 count*len 字节，按 type 对齐连续比较（浮点走容差）
+    // =====================================================================
+    void FirstScanGroup(AddrRange range, const void* pattern, int type, int count)
+    {
+        int len = JJ_Search_Type_Len[type];
+        if (len <= 0 || count <= 0) return;
+        size_t total = (size_t)len * (size_t)count;
+
+        vm_size_t regionSize = 0;
+        vm_address_t regionBase = range.start;
+        natural_t depth = 1;
+        while (regionBase < range.end && regions.size() < kJJMaxRegions) {
+            regionBase += regionSize;
+            struct vm_region_submap_info_64 info = {0};
+            mach_msg_type_number_t infoCnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t kr = vm_region_recurse_64(task, &regionBase, &regionSize,
+                                                    &depth, (vm_region_info_t)&info, &infoCnt);
+            if (kr != KERN_SUCCESS) break;
+            if (info.is_submap) { regionSize = 0; depth++; continue; }
+            uint64_t rb = regionBase, rs = regionSize;
+            if (rb >= range.end) break;
+            if (rb + rs > range.end) rs = range.end - rb;
+            if (rb + rs <= range.start) continue;
+            if (!(info.protection & VM_PROT_WRITE)) continue;
+            if (rs == 0) break;
+            regions[rb] = rs;
+        }
+
+        for (map<uint64_t,uint64_t>::iterator it = regions.begin(); it != regions.end(); ++it) {
+            if (resultLimitHit) break;
+            RegionAccessor accessor(task);
+            if (!accessor.open(it->first, it->second)) continue;
+
+            result_region* newRegion = NULL;
+            size_t pos = 0;
+            while (pos + total <= it->second) {
+                size_t available = 0;
+                const uint8_t* p = accessor.data(pos, total, &available);
+                if (!p || available < total) break;
+
+                uint64_t maxStart = available - total;
+                uint64_t alignedEnd = maxStart / (uint64_t)len * (uint64_t)len;
+                for (uint64_t off = 0; off <= alignedEnd; off += (uint64_t)len) {
+                    const uint8_t* base = p + off;
+                    bool ok = true;
+                    for (int k = 0; k < count; k++) {
+                        if (!JJMatch(base + (size_t)k * len, type,
+                                     (const uint8_t*)pattern + (size_t)k * len, float_tolerance)) {
+                            ok = false; break;
+                        }
+                    }
+                    if (ok) {
+                        if (!newRegion) newRegion = new result_region(it->first, (size_t)it->second);
+                        newRegion->slides.push_back((uint32_t)(pos + off));
+                        result->count++;
+                        if (result->count >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                }
+                if (resultLimitHit) break;
+                size_t step = available >= total ? available - total + 1 : 1;
+                if (step == 0) step = 1;
+                pos += step;
+            }
+            if (newRegion) { newRegion->slides.shrink_to_fit(); result->regions.push_back(newRegion); }
+        }
+    }
+
+    void ScanAgainGroup(const void* pattern, int type, int count)
+    {
+        int len = JJ_Search_Type_Len[type];
+        if (len <= 0 || count <= 0) return;
+        size_t total = (size_t)len * (size_t)count;
+        size_t newCount = 0;
+
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* region = result->regions[i];
+            result_region* newRegion = NULL;
+            RegionAccessor accessor(task);
+            if (accessor.open(region->region_base, region->region_size)) {
+                for (size_t j = 0; j < region->slides.size(); j++) {
+                    uint32_t slide = region->slides[j];
+                    size_t available = 0;
+                    const uint8_t* p = accessor.data(slide, total, &available);
+                    if (!p || available < total) continue;
+                    bool ok = true;
+                    for (int k = 0; k < count; k++) {
+                        if (!JJMatch(p + (size_t)k * len, type,
+                                     (const uint8_t*)pattern + (size_t)k * len, float_tolerance)) {
+                            ok = false; break;
+                        }
+                    }
+                    if (ok) {
+                        if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
+                        newRegion->slides.push_back(slide);
+                        newCount++;
+                        if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                }
+            }
+            delete region;
+            result->regions[i] = newRegion;
+            if (newRegion) newRegion->slides.shrink_to_fit();
+            if (resultLimitHit) break;
+        }
+        result->regions.erase(remove(result->regions.begin(), result->regions.end(), (result_region*)NULL),
+                              result->regions.end());
+        result->regions.shrink_to_fit();
+        result->count = newCount;
+    }
+
+    void JJScanGroup(AddrRange range, const void* pattern, int type, int count)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max || count <= 0) return;
+        lastNumberType = type;
+        resultLimitHit = false;
+        if (firstScanDone) ScanAgainGroup(pattern, type, count);
+        else { FirstScanGroup(range, pattern, type, count); firstScanDone = true; }
+    }
+
     // 邻近（联合）搜索：使用可复用 vector 去重，替代每条结果一个 std::map
     void JJNearBySearch(size_t range, const void* target, int type)
     {

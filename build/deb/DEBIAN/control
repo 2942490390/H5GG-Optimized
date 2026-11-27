@@ -1,8 +1,0 @@
-Package: com.test.h5gg.optimized
-Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 8.0.0-vansonui
-Architecture: iphoneos-arm
-Depends: mobilesubstrate
-Maintainer: H5GG-Optimized
-Description: iOS Mod Engine with VansonMod-style native multi-tab UI (liquid glass tab bar, portrait/landscape adaptive, iPad split-screen), optimized memory scan, batch get/set values, full Android GG Lua API, hookLua, host Lua bridge, native Lua debug console, resizable/fullscreen/scalable window and WebView freeze fixes.
-Section: Tweaks

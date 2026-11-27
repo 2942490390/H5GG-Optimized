@@ -4,7 +4,7 @@
 
 An iOS Mod Engine — **this fork** replaces the original single UIWebView floating window with a **VansonMod-style native, liquid-glass, multi-tab workbench**, and adds an optimized memory engine, a full Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `8.0.0-vansonui` · UI inspired by [VansonMod-MiMo-AI](https://github.com/NmrodZ/VansonMod-MiMo-AI)
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `9.0.0-glassui` · UI inspired by [VansonMod-MiMo-AI](https://github.com/NmrodZ/VansonMod-MiMo-AI)
 
 ---
 
@@ -12,12 +12,16 @@ An iOS Mod Engine — **this fork** replaces the original single UIWebView float
 
 | # | Feature | Detail |
 |---|---|---|
-| 1 | **VansonMod-style native UI** (`H5GGNativeUI.h`) | 6 native tabs (Home / Memory / Script / Bridge / Console / Settings), **liquid-glass tab bar** (`UIGlassEffect` on iOS 26+, blurred-material fallback), draggable/resizable panel, full **portrait/landscape + iPad Split View / Stage Manager** adaptation |
-| 2 | **Optimized memory engine** (`MemScan.h`) | Zero-copy region accessor, reusable 1 MB chunk buffer, vector result set (replaces per-result `std::map`), 4 M result cap, page-protection cache, hot-path logging off |
-| 3 | **Faster `getValue` / `setValue`** | O(1) type parsing (`H5GGFastGGType`), cached region lookup, batch `getValues` / `setValues` |
-| 4 | **Full `gglua` compatibility** (`gglua.h` / `gglua.mm`) | Embedded Lua 5.3.6 + 59 `gg.*` functions & constants matching Android GameGuardian |
-| 5 | **`hookLua`** | Hook Lua scripts / JS callbacks / native functions via `MSHookFunction` (runtime `dlsym`) |
-| 6 | **Host Lua bridge** (`LuaBridge.h` / `.mm`) | Reverse-engineered from the archived Sky Lua Console dylibs — locate the host game's `lua_State`, resolve its Lua C API, and execute scripts **inside the game's own Lua VM** |
+| 1 | **Compact adaptive native UI v9** (`H5GGNativeUI.h`) | 6 tabs, 26–30 pt controls, **portrait bottom floating glass capsule** / **landscape left vertical glass rail** (no more bottom bar eating the short landscape height), draggable + resizable + fullscreen panel, iPad Split View / Stage Manager |
+| 2 | **Real liquid-glass tab bar** | `UIVisualEffectView` blur **+ specular highlight gradient + inner stroke + outer shadow + selected pill**; `UIGlassEffect` is used at runtime on iOS 26+. Pages scroll *under* the bar so the blur actually refracts content |
+| 3 | **Crash fix: off-main-thread UIKit** | The archived log `These UI changes are not supported off the main thread` came from `UIWebView`'s **native `alert()` executed on WebCore/WebThread**. All dialogs now go through `H5GGAlert` (main-thread, non-blocking, self-drawn) and `showFloatWindowContinue` is main-thread guarded |
+| 4 | **Dialog "OK does nothing" fix** | Old path presented `UIAlertController` on the app window (level 0) while the panel floats at `UIWindowLevelAlert-1`, so the panel swallowed touches; and `ModalShow` pumped `runMode:currentRunMode` (UITrackingRunLoopMode during touches) so transitions never completed. Alerts now mount on the floating window at the top layer, **no runloop pumping** |
+| 5 | **Complete search types** | `I8 / U8 / I16 / U16 / I32 / U32 / I64 / U64 / F32 / F64` **+ `STR`** (UTF-8 string search, case-insensitive option). Old UI exposed only 5 of them |
+| 6 | **New / Refine / Nearby / Group search** | Explicit **新搜索** (reset + full scan), **改善搜索** (refine current result set), **临近搜索** (nearby within 0x2–0x1000), **联合搜索** (`100;200;300` consecutive multi-value match) |
+| 7 | **Search range & float tolerance in Settings** | Lower/upper bound (hex) and float tolerance are persisted via `NSUserDefaults`, applied globally; leaving the search page range empty uses these values |
+| 8 | **Optimized memory engine** (`MemScan.h`) | Zero-copy region accessor, reusable 1 MB chunk buffer, vector result set, 4 M result cap, page-protection cache; new string scan uses `memchr` first-byte filtering and a reused hit vector |
+| 9 | **Full `gglua` + `hookLua`** | Embedded Lua 5.3.6 + 59 `gg.*` functions/constants matching Android GameGuardian; `MSHookFunction` based `hookLua` |
+| 10 | **Host Lua bridge** | Locate the host game's `lua_State`, resolve its Lua C API, execute scripts inside the game's own VM (reverse-engineered from the archived Sky Lua Console dylibs) |
 
 Full reverse-engineering notes: [LUA_BRIDGE_ANALYSIS.md](LUA_BRIDGE_ANALYSIS.md) · Native UI details: [UI-DESIGN.md](UI-DESIGN.md) · Complete API syntax: [API-Reference.md](API-Reference.md) · Source analysis: [ANALYSIS.md](ANALYSIS.md)
 
@@ -159,7 +163,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_8.0.0-vansonui_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb`.
 
 ---
 
@@ -168,7 +172,7 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, contains all APIs + native Vanson UI |
-| `build/com.test.h5gg.optimized_8.0.0-vansonui_iphoneos-arm.deb` | tweak package, installs to `/usr/lib/H5GG.dylib` |
+| `build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb` | tweak package, installs to `/usr/lib/H5GG.dylib` |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace) |
 
 ---

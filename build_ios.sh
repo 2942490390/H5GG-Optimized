@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 8.0.0-vansonui
+Version: 9.0.0-glassui
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: iOS Mod Engine with VansonMod-style native multi-tab UI (liquid glass tab bar, portrait/landscape adaptive, iPad split-screen), optimized memory scan, batch get/set values, full Android GG Lua API, hookLua, host Lua bridge, native Lua debug console, resizable/fullscreen/scalable window and WebView freeze fixes.
+Description: iOS Mod Engine with compact adaptive native UI (liquid-glass floating tab bar in portrait, vertical glass rail in landscape), full search types I8/U8/I16/U16/I32/U32/I64/U64/F32/F64/STR, new/refine/nearby/group search, global search range and float tolerance in Settings, main-thread-safe dialogs, optimized memory scan, batch get/set, complete gg Lua API, hookLua, host Lua bridge, native Lua console.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_8.0.0-vansonui_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_8.0.0-vansonui_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb"

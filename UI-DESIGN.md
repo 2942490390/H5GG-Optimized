@@ -8,7 +8,7 @@
 - 单页承载全部功能，交互信息密度高、层级混乱；
 - 视觉停留在早期 iOS 风格，无现代化质感。
 
-本版本（**8.0.0-vansonui**）用 Objective-C 原生控件重写整套界面，设计参考 [VansonMod-MiMo-AI](https://github.com/NmrodZ/VansonMod-MiMo-AI)：
+本版本（**9.0.0-glassui**）用 Objective-C 原生控件重写整套界面，设计参考 [VansonMod-MiMo-AI](https://github.com/NmrodZ/VansonMod-MiMo-AI)：
 
 1. **原生多 Tab 工作台**（不再是 WebView 悬浮窗）；
 2. **液态玻璃（Liquid Glass）Tab 栏与标题栏**；
@@ -85,3 +85,61 @@ UIWindow (FloatWindow, windowLevel = Alert-1)
   语义与旧版一致（百分比 / 全屏 / 坐标查询）。
 - WebView 卡死修复（3 秒有界 JS 等待、0.5s CommonModes timer、手势竞争禁用长按）继续生效，见
   [WEBVIEW_FREEZE_ANALYSIS.md](WEBVIEW_FREEZE_ANALYSIS.md)。
+
+
+---
+
+## 9. v9.0.0-glassui 重构要点
+
+### 9.1 双形态导航（解决横屏遮挡）
+
+| | 竖屏 | 横屏 |
+|---|---|---|
+| 导航 | 底部**浮动玻璃胶囊**（左右各留 8pt，高 48，圆角 24） | 左侧**竖向玻璃导轨**（宽 56，图标 20 + 标签 9pt） |
+| 顶栏 | 32pt（标题 12pt + 三个 24×22 窗口按钮） | 同左 |
+| 页面 | 内容延伸到胶囊之下（`contentInset.bottom = 60`） | 内容左移让出导轨 |
+
+横屏不再消耗底部 58pt 高度，搜索页还能切「左控制列 / 右结果表」双栏。
+
+### 9.2 液态玻璃配方
+
+单个 `UIVisualEffectView` 只能得到"毛玻璃色块"，本版做了 5 层叠加：
+
+1. `UIVisualEffectView`（`systemThinMaterialDark`，iOS 26+ 尝试 `UIGlassEffect`）；
+2. 顶部 `CAGradientLayer` 镜面高光（白 0.30 → 0.06 → 0）；
+3. `0.7pt` 白色 0.20 高光描边；
+4. 外壳 `layer.shadowPath` 外阴影（圆角 24，offset 0/6，radius 16）；
+5. 选中项胶囊（accent 0.26 半透明 + accent2 描边）。
+
+关键前提：**页面内容必须延伸到 Tab 之下**，模糊层才有真实内容可折射。
+
+### 9.3 紧凑尺寸规范
+
+| 控件 | 高度 | 圆角 | 字号 |
+|---|---|---|---|
+| 主按钮 | 27–30 | min(9, h×0.30) | 12 粗 |
+| 窗口按钮 | 22 | 7 | 13 粗 |
+| 类型胶囊 | 26 | 8 | 10 粗 |
+| 输入框 | 28–30 | min(8, h×0.28) | 12 |
+| 结果行 | 30 | — | 10（Menlo） |
+| 间距 | 5–8 | — | — |
+
+按钮文字颜色由背景亮度自动推导（`H5GGAdaptiveText`），浅色主题不会出现白字白底。
+
+### 9.4 页面布局差异
+
+- **搜索页**：竖屏「进程 → 类型胶囊 → 数值+搜索 → 改善/邻近/联合/清空 → 结果表 → 新值+写入」；
+  横屏改为左列控制 + 右列结果表，表格高度提升约 3 倍。
+- **设置页**：竖屏单列；横屏双列（左：搜索范围；右：浮点误差 + 窗口与外观）。
+- **主页**：状态卡 + 3 列快捷入口（30pt 高）。
+- **桥接页**：8 个 27pt 按钮排成 4×2，下方状态 + State 输入 + 代码编辑区。
+- **脚本页**：内嵌原 H5 页面并注入深色紧凑 CSS，与原生 UI 视觉统一。
+
+### 9.5 弹窗层级
+
+`H5GGAlert` 直接挂到 `FloatWindow`（`windowLevel = Alert-1`）的最上层子视图，
+不再 `presentViewController`，因此：
+
+- 不会被悬浮面板遮挡（旧版面板 `pointInside` 会吞掉触摸 → 确定点不动）；
+- 不泵 runloop（旧版 `runMode:currentMode` 在触摸跟踪模式下永不完成转场 → 卡死）；
+- `alert` 完全异步；`confirm/prompt` 仅在非主线程用信号量等待。

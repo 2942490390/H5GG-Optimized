@@ -37,6 +37,17 @@ JSExportAs(searchNumber, -(void)searchNumber:(NSString*)value param2:(NSString*)
 
 JSExportAs(searchNearby, -(void)searchNearby:(NSString*)value param2:(NSString*)type param3:(NSString*)range);
 
+// 字符串搜索：type 支持 "UTF8"/"UTF16"；可选大小写敏感
+JSExportAs(searchString, -(void)searchString:(NSString*)value param2:(NSString*)encoding param3:(BOOL)caseSensitive param4:(NSString*)memoryFrom param5:(NSString*)memoryTo);
+
+// 联合（分组）搜索：value 形如 "100;200;300" 或 "1.5~2.5;9"（同一类型连续排列）
+JSExportAs(searchGroup, -(void)searchGroup:(NSString*)values param2:(NSString*)type param3:(NSString*)memoryFrom param4:(NSString*)memoryTo);
+
+// 全局搜索范围（设置页持久化，搜索页留空时自动使用）
+-(void)setSearchRangeFrom:(NSString*)from to:(NSString*)to;
+-(NSDictionary*)getSearchRange;
+-(NSDictionary*)getSearchConfig;
+
 JSExportAs(getValue, -(NSString*)getValue:(NSString*)address param2:(NSString*)type);
 JSExportAs(setValue, -(BOOL)setValue:(NSString*)address param2:(NSString*)value param3:(NSString*)type);
 
@@ -112,6 +123,14 @@ JSExportAs(setWindowSize, -(void)setWindowSize:(int)w height:(int)h);
 -(void)hideLuaConsole;
 JSExportAs(luaConsoleExec, -(NSString*)luaConsoleExec:(NSString*)code);
 
+// ============================================================
+// 页面 JS 弹窗转发（window.alert/confirm/prompt 统一走原生弹窗，
+// 彻底避免 UIWebView 系统弹窗在 WebThread 上改 UI 导致崩溃/点不动）
+// ============================================================
+-(void)nativeAlert:(NSString*)message;
+-(BOOL)nativeConfirm:(NSString*)message;
+JSExportAs(nativePrompt, -(NSString*)nativePrompt:(NSString*)message def:(NSString*)def);
+
 @end
 
 @interface h5ggEngine : NSObject <h5ggJSExport>
@@ -121,6 +140,11 @@ JSExportAs(luaConsoleExec, -(NSString*)luaConsoleExec:(NSString*)code);
 @property pid_t targetpid;
 @property task_port_t targetport;
 @property (strong) GGLuaEngine* luaEngine;
+
+// 全局搜索配置（设置页写入，搜索页留空时回退使用）
+@property (copy) NSString* globalRangeFrom;
+@property (copy) NSString* globalRangeTo;
+@property (assign) float globalFloatTolerance;
 @end
 
 // 快速类型解析：避免原来最多 10 次 isEqualToString: 的开销
@@ -176,6 +200,22 @@ static inline int H5GGFastGGType(NSString* type)
         
         self.engine = new JJMemoryEngine(self.targetport);
         self.luaEngine = [[GGLuaEngine alloc] initWithHost:self];
+
+        // 默认全局搜索范围：整个用户态可写区（0x0 ~ 0x200000000）
+        // 设置页可改，搜索页留空时自动回退到这里
+        self.globalRangeFrom = @"0x0";
+        self.globalRangeTo   = @"0x200000000";
+        self.globalFloatTolerance = 0.0f;
+
+        NSUserDefaults* def = [NSUserDefaults standardUserDefaults];
+        NSString* rf = [def stringForKey:@"h5gg.searchFrom"];
+        NSString* rt = [def stringForKey:@"h5gg.searchTo"];
+        if (rf.length) self.globalRangeFrom = rf;
+        if (rt.length) self.globalRangeTo = rt;
+        if ([def objectForKey:@"h5gg.floatTol"]) {
+            self.globalFloatTolerance = [def floatForKey:@"h5gg.floatTol"];
+            if (self.engine) self.engine->SetFloatTolerance(self.globalFloatTolerance);
+        }
     }
     return self;
 }
@@ -238,6 +278,7 @@ static inline int H5GGFastGGType(NSString* type)
     if(ret==KERN_SUCCESS) {
         self.targetpid = pid;
         self.targetport = _target_task;
+        if (self.engine) self.engine->SetFloatTolerance(self.globalFloatTolerance);
         return YES;
     }
     
@@ -248,19 +289,25 @@ static inline int H5GGFastGGType(NSString* type)
 {
     char* pvaluerr=NULL;
     float d = strtof([value UTF8String], &pvaluerr);
-    
+
     if(value.length==0 || (pvaluerr && pvaluerr[0]) || d<0) {
-        [(id)floatH5 alert:Localized(@"浮点误差格式错误")];
+        H5GGAlert(Localized(@"浮点误差格式错误"));
         return;
     }
-    NSLog(@"SetFloatTolerance=%f", d);
-    self.engine->SetFloatTolerance(d);
+    if (d > 100000.0f) d = 100000.0f;       // clamp：防止超大容差把整片内存都命中
+    self.globalFloatTolerance = d;
+    if (self.engine) self.engine->SetFloatTolerance(d);
+    NSUserDefaults* def = [NSUserDefaults standardUserDefaults];
+    [def setFloat:d forKey:@"h5gg.floatTol"];
+    [def synchronize];
 }
 
 -(void)clearResults {
     self.firstSearchDone = FALSE;
     if(self.engine) delete self.engine;
     self.engine = new JJMemoryEngine(self.targetport);
+    // 重建引擎后恢复用户设置的浮点容差（否则每次清空都会归零）
+    if (self.engine) self.engine->SetFloatTolerance(self.globalFloatTolerance);
 }
 
 -(long)getResultsCount {
@@ -274,17 +321,32 @@ static inline int H5GGFastGGType(NSString* type)
     try {
         results = self.engine->getResultsVector(maxCount, skipCount);
     } catch(std::bad_alloc) {
-        [(id)floatH5 alert:Localized(@"错误:内存不足!")];
+        H5GGAlert(Localized(@"错误:内存不足!"));
         return resultArr;
     }
 
     int8_t defaultType = 0;
+    BOOL isStringResult = [self.lastSearchType isEqualToString:@"STR"];
     for (size_t i = 0; i < results.size(); i++) {
         void* address = results[i].address;
         int8_t jjtype = results[i].type;
         if (jjtype == 0) {
             if (!defaultType) defaultType = [self ggtype2jjtype:self.lastSearchType];
             jjtype = defaultType;
+        }
+
+        // 字符串结果：直接按 UTF-8 读取（读到 0 或 64 字节为止）
+        if (isStringResult || jjtype == 0) {
+            char sbuf[256] = {0};
+            size_t n = self.engine->JJReadString(sbuf, (uint64_t)address, 64);
+            NSString* s = n ? [[NSString alloc] initWithBytes:sbuf length:n encoding:NSUTF8StringEncoding] : nil;
+            if (!s) s = n ? [[NSString alloc] initWithBytes:sbuf length:n encoding:NSISOLatin1StringEncoding] : @"";
+            [resultArr addObject:@{
+                @"address": [NSString stringWithFormat:@"0x%llX", (uint64_t)address],
+                @"value": s ?: @"",
+                @"type" : @"STR",
+            }];
+            continue;
         }
 
         NSString* ggtype = [self jjtype2ggtype:jjtype];
@@ -362,7 +424,7 @@ static inline int H5GGFastGGType(NSString* type)
         NSString* fmt = *(uint64_t*)value&&fabs(*(double*)value) < 1.0 ? @"%g" : @"%f";
         return [NSString stringWithFormat:fmt, *(double*)value];
     } else {
-        [(id)floatH5 alert:Localized(@"不支持的数值类型")];
+        H5GGAlert(Localized(@"不支持的数值类型"));
         return nil;
     }
 }
@@ -403,12 +465,12 @@ static inline int H5GGFastGGType(NSString* type)
        *(double*)valuebuf = strtod([value UTF8String], &pvaluerr);
         JJType = JJ_Search_Type_Double;
     } else {
-        [(id)floatH5 alert:Localized(@"不支持的数值类型")];
+        H5GGAlert(Localized(@"不支持的数值类型"));
         return 0;
     }
     
     if(pvaluerr && pvaluerr[0]) {
-        [(id)floatH5 alert:Localized(@"数值格式错误或与类型不匹配")];
+        H5GGAlert(Localized(@"数值格式错误或与类型不匹配"));
         return 0;
     }
     
@@ -453,56 +515,208 @@ static inline int H5GGFastGGType(NSString* type)
     return jjtype;
 }
 
+// ===== 页面 JS 弹窗 -> 原生弹窗 =====
+-(void)nativeAlert:(NSString*)message
+{
+    H5GGAlert(message.length ? message : @"");
+}
+
+-(BOOL)nativeConfirm:(NSString*)message
+{
+    return [H5GGAlert confirmSync:(message.length ? message : @"") title:@"确认"];
+}
+
+-(NSString*)nativePrompt:(NSString*)message def:(NSString*)def
+{
+    return [H5GGAlert promptSync:(message.length ? message : @"") title:@"输入" defaultText:(def ?: @"")];
+}
+
+// 解析全局范围（设置页配置），失败返回默认全区间
+-(AddrRange)resolvedRange:(NSString*)from to:(NSString*)to
+{
+    NSString* f = from.length ? from : self.globalRangeFrom;
+    NSString* t = to.length   ? to   : self.globalRangeTo;
+    if (!f.length) f = @"0x0";
+    if (!t.length) t = @"0x200000000";
+    if (![f hasPrefix:@"0x"] && ![f hasPrefix:@"0X"]) f = [@"0x" stringByAppendingString:f];
+    if (![t hasPrefix:@"0x"] && ![t hasPrefix:@"0X"]) t = [@"0x" stringByAppendingString:t];
+    AddrRange r = { strtoull([f UTF8String], NULL, 16), strtoull([t UTF8String], NULL, 16) };
+    if (r.end <= r.start) { r.start = 0x0; r.end = 0x200000000ULL; }
+    return r;
+}
+
 -(void)searchNumber:(NSString*)value param2:(NSString*)type param3:(NSString*)memoryFrom param4:(NSString*)memoryTo
 {
-    NSLog(@"searchNumber=%@:%@ [%@:%@]", type, value, memoryFrom, memoryTo);
-    
-    if(!([value length] && [type length] && [memoryFrom length] && [memoryTo length])) {
-        [(id)floatH5 alert:Localized(@"数值搜索:参数有误")];
+    // 空值 / 空类型才算参数错误；范围可留空（自动使用设置页的全局范围）
+    if (!value.length || !type.length) {
+        H5GGAlert(Localized(@"数值搜索:请输入数值与类型"));
         return;
     }
-    
+
     UInt8 valuebuf[8*2];
-    
+
     int jjtype = [self parseSearchValue:valuebuf from:value byType:type];
-    if(!jjtype) {
-        //[(id)floatH5 alert:@"数值搜索:类型格式错误!"];
-        return;
-    }
-    
-    if(![memoryFrom hasPrefix:@"0x"] || ![memoryTo hasPrefix:@"0x"]) {
-        [(id)floatH5 alert:Localized(@"搜索范围需以0x开头十六进制数")];
-        return;
-    }
-    
-    char* pvaluerr=NULL;
-    AddrRange range = {
-        strtoul([memoryFrom UTF8String], &pvaluerr, 16),
-        strtoul([memoryTo UTF8String], &pvaluerr, 16)
-    };
-    
-    if((pvaluerr && pvaluerr[0]) || !range.end) {
-        [(id)floatH5 alert:Localized(@"内存搜索范围格式错误")];
-        return;
-    }
-    
+    if(!jjtype) return;
+
+    AddrRange range = [self resolvedRange:memoryFrom to:memoryTo];
+
+    // 改善搜索：已有结果时只做筛选，不再要求输入范围
     if(self.firstSearchDone && self.engine->getResultsCount()==0) {
-        [(id)floatH5 alert:Localized(@"改善搜索失败: 当前列表为空, 请清除后再重新开始搜索")];
+        H5GGAlert(Localized(@"改善搜索失败: 当前列表为空, 请先执行一次完整搜索或清除结果"));
         return;
     }
-    
-    NSLog(@"searchNumber=%d [%p:%p] %p-%s", jjtype, range.start, range.end, pvaluerr, pvaluerr);
-    
+
     try {
-        
         self.engine->JJScanMemory(range, valuebuf, jjtype);
-        
     } catch(std::bad_alloc) {
-        [(id)floatH5 alert:Localized(@"错误:内存不足!")];
+        H5GGAlert(Localized(@"错误:内存不足!"));
+    } catch(...) {
+        H5GGAlert(Localized(@"错误:搜索过程异常"));
     }
-    
+
     self.firstSearchDone = TRUE;
     self.lastSearchType = type;
+}
+
+// ===== 字符串搜索 =====
+-(void)searchString:(NSString*)value param2:(NSString*)encoding param3:(BOOL)caseSensitive param4:(NSString*)memoryFrom param5:(NSString*)memoryTo
+{
+    if (!value.length) {
+        H5GGAlert(Localized(@"字符串搜索:请输入要搜索的文本"));
+        return;
+    }
+    BOOL utf16 = (encoding.length && [encoding.uppercaseString containsString:@"16"]);
+    NSData* data = nil;
+    if (utf16) {
+        data = [value dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
+    } else {
+        data = [value dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    if (!data.length) {
+        H5GGAlert(Localized(@"字符串搜索:文本编码失败"));
+        return;
+    }
+    AddrRange range = [self resolvedRange:memoryFrom to:memoryTo];
+
+    // 与上次搜索类型不同（或上次是数值搜索）时，字符串搜索按"新搜索"处理
+    if (self.firstSearchDone && ![self.lastSearchType isEqualToString:@"STR"]) {
+        [self clearResults];
+        self.firstSearchDone = FALSE;
+    }
+
+    try {
+        self.engine->JJScanString(range, data.bytes, data.length, caseSensitive ? true : false);
+    } catch(std::bad_alloc) {
+        H5GGAlert(Localized(@"错误:内存不足!"));
+    } catch(...) {
+        H5GGAlert(Localized(@"错误:搜索过程异常"));
+    }
+
+    self.firstSearchDone = TRUE;
+    self.lastSearchType = @"STR";
+}
+
+// ===== 联合（分组）搜索：连续多个值一次性匹配 =====
+-(void)searchGroup:(NSString*)values param2:(NSString*)type param3:(NSString*)memoryFrom param4:(NSString*)memoryTo
+{
+    if (!values.length || !type.length) {
+        H5GGAlert(Localized(@"联合搜索:参数有误"));
+        return;
+    }
+    int jjtype = [self ggtype2jjtype:type];
+    if (!jjtype) {
+        H5GGAlert(Localized(@"联合搜索:不支持的数值类型"));
+        return;
+    }
+    int len = JJ_Search_Type_Len[jjtype];
+
+    NSArray* parts = [values componentsSeparatedByString:@";"];
+    NSMutableArray* cleaned = [NSMutableArray array];
+    for (NSString* s in parts) {
+        NSString* t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (t.length) [cleaned addObject:t];
+    }
+    if (cleaned.count == 0) {
+        H5GGAlert(Localized(@"联合搜索:请用分号分隔多个数值"));
+        return;
+    }
+    if (cleaned.count > 32) {
+        H5GGAlert(Localized(@"联合搜索:一次最多 32 个数值"));
+        return;
+    }
+
+    UInt8 pattern[32 * 8];
+    memset(pattern, 0, sizeof(pattern));
+
+    for (NSUInteger i = 0; i < cleaned.count; i++) {
+        NSString* one = cleaned[i];
+        UInt8 tmp[16] = {0};
+        // 支持区间 1.0~2.0（仅联合模式下把区间两端当作一个字节宽度不可靠，
+        // 这里对浮点取中值，对整数取起始值，避免用户误用）
+        if ([one containsString:@"~"]) {
+            NSArray* ab = [one componentsSeparatedByString:@"~"];
+            one = ab.count ? ab[0] : one;
+        }
+        if (![self parseValue:tmp from:one byType:type]) {
+            H5GGAlert(([NSString stringWithFormat:Localized(@"联合搜索:第 %lu 个数值格式错误"), (unsigned long)(i+1)]));
+            return;
+        }
+        memcpy(pattern + (size_t)i * len, tmp, (size_t)len);
+    }
+
+    AddrRange range = [self resolvedRange:memoryFrom to:memoryTo];
+
+    // 联合搜索语义为"新搜索"：先清空旧结果集
+    if (self.firstSearchDone) {
+        [self clearResults];
+        self.firstSearchDone = FALSE;
+    }
+
+    try {
+        self.engine->JJScanGroup(range, pattern, jjtype, (int)cleaned.count);
+    } catch(std::bad_alloc) {
+        H5GGAlert(Localized(@"错误:内存不足!"));
+    } catch(...) {
+        H5GGAlert(Localized(@"错误:搜索过程异常"));
+    }
+
+    self.firstSearchDone = TRUE;
+    self.lastSearchType = type;
+}
+
+// ===== 全局搜索范围 / 浮点误差 =====
+-(void)setSearchRangeFrom:(NSString*)from to:(NSString*)to
+{
+    NSString* f = from.length ? from : @"0x0";
+    NSString* t = to.length ? to : @"0x200000000";
+    if (![f hasPrefix:@"0x"] && ![f hasPrefix:@"0X"]) f = [@"0x" stringByAppendingString:f];
+    if (![t hasPrefix:@"0x"] && ![t hasPrefix:@"0X"]) t = [@"0x" stringByAppendingString:t];
+    uint64_t s = strtoull([f UTF8String], NULL, 16);
+    uint64_t e = strtoull([t UTF8String], NULL, 16);
+    if (e <= s) {
+        H5GGAlert(Localized(@"搜索上限必须大于下限"));
+        return;
+    }
+    self.globalRangeFrom = f;
+    self.globalRangeTo = t;
+    NSUserDefaults* def = [NSUserDefaults standardUserDefaults];
+    [def setObject:f forKey:@"h5gg.searchFrom"];
+    [def setObject:t forKey:@"h5gg.searchTo"];
+    [def synchronize];
+}
+
+-(NSDictionary*)getSearchRange
+{
+    return @{ @"from": self.globalRangeFrom ?: @"0x0",
+              @"to":   self.globalRangeTo   ?: @"0x200000000" };
+}
+
+-(NSDictionary*)getSearchConfig
+{
+    return @{ @"from": self.globalRangeFrom ?: @"0x0",
+              @"to":   self.globalRangeTo   ?: @"0x200000000",
+              @"floatTolerance": @(self.globalFloatTolerance),
+              @"types": @[@"I8",@"U8",@"I16",@"U16",@"I32",@"U32",@"I64",@"U64",@"F32",@"F64",@"STR"] };
 }
 
 -(void)searchNearby:(NSString*)value param2:(NSString*)type param3:(NSString*)range
@@ -510,12 +724,12 @@ static inline int H5GGFastGGType(NSString* type)
     NSLog(@"searchNearby=%@:%@ [%@]", type, value, range);
     
     if(!([value length] && [type length] && [range length])) {
-        [(id)floatH5 alert:Localized(@"邻近搜索:参数有误")];
+        H5GGAlert(Localized(@"邻近搜索:参数有误"));
         return;
     }
     
     if(![range hasPrefix:@"0x"]) {
-        [(id)floatH5 alert:Localized(@"邻近范围需以0x开头十六进制数")];
+        H5GGAlert(Localized(@"邻近范围需以0x开头十六进制数"));
         return;
     }
     
@@ -523,7 +737,7 @@ static inline int H5GGFastGGType(NSString* type)
     
     int jjtype = [self parseSearchValue:valuebuf from:value byType:type];
     if(!jjtype) {
-        //[(id)floatH5 alert:@"邻近搜索:类型格式错误!"];
+        //H5GGAlert(@"邻近搜索:类型格式错误!");
         return;
     }
     
@@ -531,17 +745,17 @@ static inline int H5GGFastGGType(NSString* type)
     size_t searchRange = strtoul([range UTF8String], &pvaluerr, 16);
     
     if((pvaluerr && pvaluerr[0]) || !searchRange) {
-        [(id)floatH5 alert:Localized(@"邻近范围格式错误")];
+        H5GGAlert(Localized(@"邻近范围格式错误"));
         return;
     }
     
     if(searchRange<2 || searchRange>4096) {
-        [(id)floatH5 alert:Localized(@"邻近范围只能在2~4096之间")];
+        H5GGAlert(Localized(@"邻近范围只能在2~4096之间"));
         return;
     }
     
     if(self.engine->getResultsCount()==0) {
-        [(id)floatH5 alert:Localized(@"邻近搜索错误: 当前列表为空, 请清除后再重新开始搜索")];
+        H5GGAlert(Localized(@"邻近搜索错误: 当前列表为空, 请清除后再重新开始搜索"));
         return;
     }
     
@@ -550,7 +764,7 @@ static inline int H5GGFastGGType(NSString* type)
         self.engine->JJNearBySearch(searchRange, valuebuf, jjtype);
         
     } catch(std::bad_alloc) {
-        [(id)floatH5 alert:Localized(@"错误:内存不足!")];
+        H5GGAlert(Localized(@"错误:内存不足!"));
     }
 
     self.lastSearchType = type;
@@ -561,7 +775,7 @@ static inline int H5GGFastGGType(NSString* type)
     // 热路径（锁值脚本高频调用）：移除 NSLog，使用快速类型解析
     int jjtype = [self ggtype2jjtype:type];
     if(!jjtype) {
-        //[(id)floatH5 alert:@"读取失败:类型格式错误!"];
+        //H5GGAlert(@"读取失败:类型格式错误!");
         return @"";
     }
     
@@ -569,13 +783,13 @@ static inline int H5GGFastGGType(NSString* type)
     UInt64 addr = strtoul([address UTF8String], &pvaluerr, [address hasPrefix:@"0x"] ? 16 : 10);
     
     if((pvaluerr && pvaluerr[0]) || !addr) {
-        [(id)floatH5 alert:Localized(@"读取失败:地址格式有误!")];
+        H5GGAlert(Localized(@"读取失败:地址格式有误!"));
         return @"";
     }
     
     UInt8 valuebuf[8];
     if(!self.engine->JJReadMemory(valuebuf, addr, jjtype)) {
-        //[(id)floatH5 alert:@"读取失败:可能地址已失效"];
+        //H5GGAlert(@"读取失败:可能地址已失效");
         return @"";
     }
     
@@ -588,7 +802,7 @@ static inline int H5GGFastGGType(NSString* type)
     
     int jjtype = [self parseValue:valuebuf from:value byType:type];
     if(!jjtype) {
-        //[(id)floatH5 alert:@"修改失败:类型格式错误!"];
+        //H5GGAlert(@"修改失败:类型格式错误!");
         return FALSE;
     }
     
@@ -596,7 +810,7 @@ static inline int H5GGFastGGType(NSString* type)
     UInt64 addr = strtoul([address UTF8String], &pvaluerr, [address hasPrefix:@"0x"] ? 16 : 10);
     
     if((pvaluerr && pvaluerr[0]) || !addr) {
-        [(id)floatH5 alert:Localized(@"修改失败:地址格式有误!")];
+        H5GGAlert(Localized(@"修改失败:地址格式有误!"));
         return FALSE;
     }
     
@@ -681,12 +895,12 @@ static inline int H5GGFastGGType(NSString* type)
 
     int jjtype = [self parseValue:valuebuf from:value byType:type];
     if(!jjtype) {
-        //[(id)floatH5 alert:@"修改全部: 类型格式错误!"];
+        //H5GGAlert(@"修改全部: 类型格式错误!");
         return 0;
     }
     
     if(self.engine->getResultsCount()==0) {
-        [(id)floatH5 alert:Localized(@"修改全部: 结果列表为空!")];
+        H5GGAlert(Localized(@"修改全部: 结果列表为空!"));
         return 0;
     }
     

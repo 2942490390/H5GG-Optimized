@@ -234,49 +234,26 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 -(void)alert:(NSString*)message
 {
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview sendSubviewToBack:self];});
-    
-    if(self.usingCustomDialog)
-        [ModalShow alert:@"H5GG" message:message InWindow:self.window];
-    else
-        [self.jscontext[@"h5gg_alert"] callWithArguments:@[message]];
-    
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview bringSubviewToFront:self];});
+    // [修复] 旧实现调用 JS alert / ModalShow，导致三类问题：
+    //   1) WebThread(WebCore) 上直接操作 UIKit → "UI changes off the main thread" 崩溃；
+    //   2) sendSubviewToBack/bringSubviewToFront 把 WebView 提到最前，遮挡原生 UI；
+    //   3) present 在 App window(level 0)，被悬浮面板(level Alert-1)盖住 → 确定点不动。
+    // 现统一走主线程安全的自绘弹窗，挂在悬浮 window 最上层，非阻塞。
+    H5GGAlert(message ?: @"");
 }
 
 -(BOOL)confirm:(NSString*)message
 {
-    BOOL result;
-    
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview sendSubviewToBack:self];});
-    
-    if(self.usingCustomDialog)
-        result = [ModalShow confirm:message InWindow:self.window];
-    else
-        result = [[self.jscontext[@"h5gg_confirm"] callWithArguments:@[message]] toBool];
-    
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview bringSubviewToFront:self];});
-    
-    return result;
+    // 保留同步语义（JS confirm 需要返回值），但不泵 runloop：
+    // 非主线程用信号量等待；主线程则异步弹出并返回 NO，避免死锁
+    return [H5GGAlert confirmSync:(message ?: @"") title:@"H5GG"];
 }
 
 -(NSString*)prompt:(NSString*)text defaultText:(NSString*)defaultText
 {
-    NSString* result;
-    
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview sendSubviewToBack:self];});
-    
-    if(self.usingCustomDialog)
-        result = [ModalShow prompt:text defaultText:defaultText InWindow:self.window];
-    else {
-        NSLog(@"prompt=%@", defaultText); //部分系统的defaultText参数无效????坑
-        JSValue* r = [self.jscontext[@"h5gg_prompt"] callWithArguments:@[text,defaultText]];
-        result = [r isNull] ? nil : [r toString];
-    }
-    
-    dispatch_async( dispatch_get_main_queue(), ^{[self.superview bringSubviewToFront:self];});
-    return result;
+    return [H5GGAlert promptSync:(text ?: @"") title:@"H5GG" defaultText:(defaultText ?: @"")];
 }
+
 
 -(void)injectJS {
     NSLog(@"injectJS...");
@@ -288,9 +265,9 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         self.jscontext[key] = self.actions[key];
     }
     
-    self.jscontext[@"h5gg_alert"] = self.jscontext[@"alert"];
-    self.jscontext[@"h5gg_confirm"] = self.jscontext[@"confirm"];
-    self.jscontext[@"h5gg_prompt"] = self.jscontext[@"prompt"];
+    // [修复] 旧版把 h5gg_alert/confirm/prompt 绑定到 UIWebView 的"系统原生 alert"，
+    // 在 WebThread 上执行会直接改 UIKit → 崩溃；且系统弹窗被悬浮面板遮挡 → 点不动。
+    // 这里统一改绑到主线程安全的原生弹窗（见下方 alert/confirm/prompt 块）。
 
     self.jscontext[@"alert"] = ^(JSValue* message) {
         [self alert:[message isUndefined] ? @"" : [message toString]];
@@ -302,6 +279,11 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         return [self prompt:[message isUndefined] ? @"" : [message toString]
                   defaultText:[defaultText isUndefined] ? @"" : [defaultText toString]];
     };
+
+    // h5gg_alert / h5gg_confirm / h5gg_prompt 兼容别名（同样走安全实现）
+    self.jscontext[@"h5gg_alert"]   = self.jscontext[@"alert"];
+    self.jscontext[@"h5gg_confirm"] = self.jscontext[@"confirm"];
+    self.jscontext[@"h5gg_prompt"]  = self.jscontext[@"prompt"];
 
     [self evalJS:[NSString stringWithUTF8String:gINITIAL_JSData]];
     
@@ -424,6 +406,37 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 
     [self injectJS];
+    [self injectThemeCSS];
+}
+
+// 注入深色紧凑样式：让内嵌 H5 页面与原生玻璃 UI 视觉统一
+-(void)injectThemeCSS {
+    if (![NSThread isMainThread]) return;
+    NSString* css =
+    @"(function(){"
+     "if(window.__h5ggCSS)return;window.__h5ggCSS=1;"
+     "var s=document.createElement('style');s.type='text/css';"
+     "s.textContent='"
+       "html,body{background:#0e1016!important;color:#e8eaf0!important;"
+         "font-family:-apple-system,HelveticaNeue!important;"
+         "-webkit-text-size-adjust:100%!important;margin:0!important;padding:6px!important;}"
+       "h1,h2,h3,h4{color:#8fe9ff!important;font-size:14px!important;margin:6px 0!important;}"
+       "div,p,span,label,td{font-size:12px!important;line-height:1.45!important;}"
+       "input,textarea,select{background:#1a1f2b!important;color:#e8eaf0!important;"
+         "border:1px solid rgba(255,255,255,.14)!important;border-radius:8px!important;"
+         "padding:4px 8px!important;font-size:12px!important;box-sizing:border-box!important;}"
+       "button,.btn,input[type=button],input[type=submit]{background:#2b3142!important;"
+         "color:#e8eaf0!important;border:0!important;border-radius:8px!important;"
+         "padding:5px 10px!important;font-size:12px!important;margin:2px 3px 2px 0!important;}"
+       "button:active,.btn:active{background:#7a5cf5!important;}"
+       "a{color:#7fd7ff!important;}"
+       "hr{border:0;border-top:1px solid rgba(255,255,255,.10)!important;margin:6px 0!important;}"
+       "::-webkit-scrollbar{width:4px;height:4px;}"
+       "::-webkit-scrollbar-thumb{background:rgba(255,255,255,.20);border-radius:2px;}"
+       "*{-webkit-user-select:none;-webkit-touch-callout:none;}"
+       "';"
+     "document.documentElement.appendChild(s);})();";
+    @try { [self evalJS:css]; } @catch (NSException* e) { }
 }
 
 @end

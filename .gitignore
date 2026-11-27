@@ -24,3 +24,10 @@ pluginDemo/h5frida15.1.24/*.zip
 pluginDemo/h5frida15.1.24/*.a
 examples-h5frida/**/*.dylib
 examples-h5frida/**/*.deb
+
+# 本地备份
+.backup_v8/
+
+# 构建中间产物（不入库）
+build/objects/
+build/deb/

@@ -1103,6 +1103,62 @@ dylib 内置原生控制台（输入框 + 执行按钮 + 输出区），无需 H
 
 详见 [WEBVIEW_FREEZE_ANALYSIS.md](WEBVIEW_FREEZE_ANALYSIS.md) 的卡死根因与性能对照表。
 
+## 11. 搜索能力扩展（v9.0.0-glassui 新增）
+
+### 11.1 完整搜索类型
+
+| 类型 | 说明 | 输入示例 |
+|---|---|---|
+| `I8` / `U8` | 8 位有/无符号 | `100` |
+| `I16` / `U16` | 16 位有/无符号 | `1000` |
+| `I32` / `U32` | 32 位有/无符号 | `100` |
+| `I64` / `U64` | 64 位有/无符号 | `9876543210` |
+| `F32` / `F64` | 浮点 | `1.5`，区间 `1.0~2.0` |
+| `STR` | UTF-8 字符串 | `PlayerName` |
+
+### 11.2 新增函数
+
+| 函数 | 语法 | 说明 |
+|---|---|---|
+| `searchString` | `h5gg.searchString("abc", "UTF8", false, "", "")` | 字符串搜索；`encoding` 支持 `UTF8`/`UTF16`，第三参 `caseSensitive`；范围留空用全局设置 |
+| `searchGroup` | `h5gg.searchGroup("100;200;300", "I32", "", "")` | 联合（分组）搜索：连续多个同类型值一次性匹配，分号分隔，最多 32 个 |
+| `setSearchRangeFrom` | `h5gg.setSearchRangeFrom("0x0", "0x200000000")` | 设置全局搜索范围（持久化到 NSUserDefaults） |
+| `getSearchRange` | `h5gg.getSearchRange()` | 返回 `{from, to}` |
+| `getSearchConfig` | `h5gg.getSearchConfig()` | 返回 `{from, to, floatTolerance, types[...]}` |
+| `setFloatTolerance` | `h5gg.setFloatTolerance("0.01")` | 浮点误差（全局持久化，clamp ≤ 100000） |
+
+### 11.3 语义变化（重要）
+
+- `searchNumber` 的 `param3/param4`（范围）**现在可以传空字符串**，会自动使用设置页的全局范围；
+  传值时可省略 `0x` 前缀（自动补全）。
+- 首次搜索 → 全新扫描；已有结果后再次调用同类型 → **自动改善搜索（refine）**。
+- `searchString` / `searchGroup` 语义为「新搜索」：会先清空旧结果集。
+- `searchNearby` 仍要求已有结果集，范围为十六进制 `0x2 ~ 0x1000`。
+
+### 11.4 页面弹窗转发（避免 WebThread 改 UI 崩溃）
+
+`window.alert / confirm / prompt` 以及 `h5gg_alert / h5gg_confirm / h5gg_prompt`
+已全部改绑到主线程安全的原生弹窗。也可直接调用：
+
+```javascript
+h5gg.nativeAlert("提示内容");
+var ok = h5gg.nativeConfirm("确定继续？");
+var text = h5gg.nativePrompt("请输入名称", "默认值");
+```
+
+> 这三个方法内部强制主线程、不使用 `UIAlertController`、不泵 runloop，
+> 因此不会出现「弹窗可见但确定点不动」或
+> `These UI changes are not supported off the main thread` 崩溃。
+
+### 11.5 设置页集中项（v9）
+
+| 项目 | 位置 | 持久化键 |
+|---|---|---|
+| 搜索下限 / 上限 | 设置 → 搜索范围 | `h5gg.searchFrom` / `h5gg.searchTo` |
+| 浮点误差 | 设置 → 浮点误差 | `h5gg.floatTol` |
+| 窗口缩放 / 全屏 / 跟随横竖屏 | 设置 → 窗口与外观 | 运行时 |
+| 主题（深色/浅色/系统） | 设置 → 窗口与外观 | 运行时 |
+
 ---
 
-*本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，gglua 兼容层 v7.9.0-gglua3，含宿主 Lua 桥接器、可调节窗口与原生 Lua 调试控制台）。*
+*本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，当前构建 `9.0.0-glassui`；含紧凑自适应原生 UI、液态玻璃 Tab、全套搜索类型与联合/邻近/字符串搜索、宿主 Lua 桥接器、原生 Lua 调试控制台）。*
