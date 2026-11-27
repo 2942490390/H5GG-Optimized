@@ -1,50 +1,82 @@
-# H5GG (Vanson UI · Optimized · gglua · Host Lua Bridge)
+# H5GG (Studio UI v10 · Optimized · gglua · Host Lua Bridge)
 
 **Discuss in [Discord](https://discord.gg/FAs4MH7HMc) or [iosgods.com](https://iosgods.com/forum/595-h5gg-igamegod/)**
 
-An iOS Mod Engine — **this fork** replaces the original single UIWebView floating window with a **VansonMod-style native, liquid-glass, multi-tab workbench**, and adds an optimized memory engine, a full Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing the Lua-executor technique found in reverse-engineered distribution dylibs.
+An iOS Mod Engine — this fork replaces the original single-UIWebView floating window with a **native,
+liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address favorites**, a
+**reverse pointer-chain scanner**, multi-select batch editing, an optimized memory engine, a full
+Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
+the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `9.0.0-glassui` · UI inspired by [VansonMod-MiMo-AI](https://github.com/NmrodZ/VansonMod-MiMo-AI)
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `10.0.0-studio`
 
 ---
 
-## What's new in this build
+## What's new in v10
 
 | # | Feature | Detail |
 |---|---|---|
-| 1 | **Compact adaptive native UI v9** (`H5GGNativeUI.h`) | 6 tabs, 26–30 pt controls, **portrait bottom floating glass capsule** / **landscape left vertical glass rail** (no more bottom bar eating the short landscape height), draggable + resizable + fullscreen panel, iPad Split View / Stage Manager |
-| 2 | **Real liquid-glass tab bar** | `UIVisualEffectView` blur **+ specular highlight gradient + inner stroke + outer shadow + selected pill**; `UIGlassEffect` is used at runtime on iOS 26+. Pages scroll *under* the bar so the blur actually refracts content |
-| 3 | **Crash fix: off-main-thread UIKit** | The archived log `These UI changes are not supported off the main thread` came from `UIWebView`'s **native `alert()` executed on WebCore/WebThread**. All dialogs now go through `H5GGAlert` (main-thread, non-blocking, self-drawn) and `showFloatWindowContinue` is main-thread guarded |
-| 4 | **Dialog "OK does nothing" fix** | Old path presented `UIAlertController` on the app window (level 0) while the panel floats at `UIWindowLevelAlert-1`, so the panel swallowed touches; and `ModalShow` pumped `runMode:currentRunMode` (UITrackingRunLoopMode during touches) so transitions never completed. Alerts now mount on the floating window at the top layer, **no runloop pumping** |
-| 5 | **Complete search types** | `I8 / U8 / I16 / U16 / I32 / U32 / I64 / U64 / F32 / F64` **+ `STR`** (UTF-8 string search, case-insensitive option). Old UI exposed only 5 of them |
-| 6 | **New / Refine / Nearby / Group search** | Explicit **新搜索** (reset + full scan), **改善搜索** (refine current result set), **临近搜索** (nearby within 0x2–0x1000), **联合搜索** (`100;200;300` consecutive multi-value match) |
-| 7 | **Search range & float tolerance in Settings** | Lower/upper bound (hex) and float tolerance are persisted via `NSUserDefaults`, applied globally; leaving the search page range empty uses these values |
-| 8 | **Optimized memory engine** (`MemScan.h`) | Zero-copy region accessor, reusable 1 MB chunk buffer, vector result set, 4 M result cap, page-protection cache; new string scan uses `memchr` first-byte filtering and a reused hit vector |
-| 9 | **Full `gglua` + `hookLua`** | Embedded Lua 5.3.6 + 59 `gg.*` functions/constants matching Android GameGuardian; `MSHookFunction` based `hookLua` |
-| 10 | **Host Lua bridge** | Locate the host game's `lua_State`, resolve its Lua C API, execute scripts inside the game's own VM (reverse-engineered from the archived Sky Lua Console dylibs) |
+| 1 | **Memory viewer tab** (`内存`) | 12 types (i8/i16/i32/i64/f32/f64 · u8/u16/u32/u64 · STR · HEX), step ±1/±2/±4/±8, jump-to-address, page up/down by tapping a row, live secondary readings (`i32` / `f32`), module+offset annotation, Hex dump sheet |
+| 2 | **Address favorites page** | Star any address from search / memory / menu, give it an **alias**, filter by **alias / address / current value / type**, batch refresh values, persisted in `NSUserDefaults` |
+| 3 | **Multi-select on search results** | Checkbox per row, **select all / invert / clear**, **batch write** (selected or all-with-confirm), **batch favorite** |
+| 4 | **Long-press actions everywhere** | Search rows, favorites, memory rows: *jump to address · favorite / unfavorite · **reverse pointer chain** · write value · copy address · rename alias · delete* |
+| 5 | **Reverse pointer-chain scanner** | BFS over writable memory (64-byte bucket hash, 8-byte aligned), depth 1–4, offset window 0x100–0x4000, per-level progress, results shown as `[module+off] +0x.. → … → target`, tap to jump to the static base, long-press to copy |
+| 6 | **Liquid glass actually visible** | Root cause of the v9 "flat panel": opaque panel + opaque page cards = nothing to refract, plus `systemThinMaterialDark` (nearly opaque) on a dark base. v10 adds an **aurora backdrop**, translucent page cards, `systemUltraThinMaterialDark`, accent tint gradient, specular top band, 0.8 pt rim and a floating pill — content scrolls **under** the bar |
+| 7 | **New script IDE page** | The original H5GG `Index.html` menu is replaced by a purpose-built **H5GG Studio** page: Lua/JS switch, line-numbered editor, tab & ⌘/Ctrl+Enter, output console with live `print` capture (`h5gg.pollLuaOutput`), script library (read/write files), templates, API cheat-sheet; CSS grid adapts portrait/landscape |
+| 8 | **Bridge page feedback fix** | Every button now reports its result (toast + timestamped log) and checks the preconditions; previously a failing `luaBridgeInit` returned `NO` silently, so it looked "unresponsive" |
+| 9 | **Console layout fix** | `H5GGLuaConsoleView` was created with `CGRectZero` while its initializer computed every subview frame from `self.frame.size` → negative widths / zero height (blank black panel). v10 lays out in `layoutSubviews`, adds an `embedded` mode and compact toolbar |
+| 10 | **Nearby-search type fix** | `JJNearBySearch` wrote the **previous** `lastNumberType` into surviving results (`hasType ? lastNumberType : lastNumberType`), so values were re-read with the wrong type. It now records the type passed to the call and syncs `lastNumberType` |
+| 11 | **Performance** | Batch `readRows` (one bridge call per screen instead of per cell), cached module table (2 s TTL), `unordered_map` pointer buckets, 1000-row display cap, no per-row `dyld` parsing |
 
-Full reverse-engineering notes: [LUA_BRIDGE_ANALYSIS.md](LUA_BRIDGE_ANALYSIS.md) · Native UI details: [UI-DESIGN.md](UI-DESIGN.md) · Complete API syntax: [API-Reference.md](API-Reference.md) · Source analysis: [ANALYSIS.md](ANALYSIS.md)
+Search still supports **新搜索 / 改善 / 邻近 / 联合 / STR** with all types, plus global range and float
+tolerance in Settings.
+
+Full root-cause write-ups: [FIXES-10.0.md](FIXES-10.0.md) · UI details: [UI-DESIGN.md](UI-DESIGN.md) ·
+API: [API-Reference.md](API-Reference.md) · Engine: [ANALYSIS.md](ANALYSIS.md)
 
 ---
 
-## Native UI — Vanson-style workbench
-
-The original H5GG floated a single 300×300 UIWebView. This build replaces it with a native Objective-C
-workbench whose layout is fully adaptive. All engine features and the `h5gg.*` JS API are preserved —
-the script tab embeds the original H5 menu WebView, so existing HTML/JS scripts keep working unchanged.
+## Native UI — 7-tab adaptive workbench
 
 | Tab | Purpose |
 |---|---|
-| **主页 Home** | Engine status, target process/PID, result count, quick-action grid |
-| **搜索 Memory** | Native search (value + type + range), nearby search, results table, single/batch edit, target-process picker |
-| **脚本 Script** | Embedded original H5 menu (full `h5gg.*` / `gg.*` JS API compatibility) |
-| **桥接 Bridge** | Host Lua bridge controls (init → dlsym → scan → setState → validate → helpers → exec), event template |
-| **控制台 Console** | Embedded native Lua console (dual mode: embedded `gg.*` / host game Lua), print capture, error highlight |
-| **设置 Settings** | Theme (dark/light/system), window scale slider, fullscreen toggle, follow-orientation toggle, reset, about |
+| **主页 Home** | Engine status, PID, result count, range, quick actions (search / memory / favorites / pointer chain / console / IDE) |
+| **搜索 Search** | Process picker, 11 type chips, value/range field, new/refine/nearby/group search, **results ⇄ favorites** segmented page, checkbox multi-select, batch write |
+| **内存 Memory** | Type × step × jump, 22-row window with ±offset highlight, i32/f32 preview, module+offset, Hex sheet, star |
+| **脚本 Script** | New **H5GG Studio** IDE (Lua/JS, script library, templates, console) |
+| **桥接 Bridge** | Host Lua bridge with per-action result log |
+| **控制台 Console** | Embedded native Lua console (gg.* / host Lua), `print` capture |
+| **设置 Settings** | Search range, float tolerance, theme, scale, fullscreen, follow-orientation, clear favorites, about |
 
-- **Liquid glass**: the tab bar and header use `UIVisualEffectView`; on iOS 26+ it uses `UIGlassEffect` (looked up via `NSClassFromString` with `interactive` + theme tint), on older iOS it falls back to `UIBlurEffectStyleSystemUltraThinMaterial`.
-- **Adaptive layout**: the panel rect is recomputed by `WindowManager` on rotation/split-view changes; every page reflows its controls in `layoutSubviews` / `viewDidLayoutSubviews`.
-- **Window controls**: drag the header to move; the `─ / ▢ / ✕` buttons minimize, toggle fullscreen, and close; scale/fullscreen also controllable from JS (`setWindowScale`, `setWindowFullscreen`).
+- **Portrait**: floating bottom capsule (46 pt) with 7 items; **landscape**: left vertical glass rail (52 pt) — no bottom bar stealing the short landscape height.
+- **Glass recipe**: `H5GGAuroraView` (4 radial color blobs on a dark gradient) → page cards at 62 % alpha → `UIVisualEffectView(ultraThinMaterialDark)` (or `UIGlassEffect` on iOS 26+) → accent/cyan tint gradient → specular band → 0.8 pt rim + shadow.
+- **Panel**: drag by the header, `─ / ▢ / ✕`, scale slider, fullscreen, `setWindowScale` / `setWindowFullscreen` from JS.
+
+---
+
+## Memory tools in detail
+
+### Favorites
+
+Long-press any address → **收藏地址**, optionally name it (`生命值`, `金币`…). The favorites page
+(in the Search tab, segmented control) shows alias, address, type, module offset and the **live value**;
+the filter box matches alias, address, value and type in one pass.
+
+### Pointer chain
+
+```
+target 0x16BCDFA20
+  ← [0x104A2C318 + 0x20]        ← level 1 (heap object field)
+  ← [0x1048B0A40 + 0x18]        ← level 2 (static data → module+offset)
+```
+
+The scanner walks **outwards**: level 1 finds 8-byte values within `target - offset … target`;
+level 2 finds pointers to those slots, and so on. Only writable regions are scanned, addresses are
+8-byte aligned, and matching uses a 64-byte bucket hash so each level is a single pass. A chain is
+reported only when its outermost slot lies inside a loaded image (static base), and the UI prints
+`module + offset` for it.
+
+---
 
 ---
 
@@ -163,7 +195,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -171,8 +203,8 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 
 | File | Description |
 |---|---|
-| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, contains all APIs + native Vanson UI |
-| `build/com.test.h5gg.optimized_9.0.0-glassui_iphoneos-arm.deb` | tweak package, installs to `/usr/lib/H5GG.dylib` |
+| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, contains all APIs + Studio UI |
+| `build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb` | tweak package, installs to `/usr/lib/H5GG.dylib` |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace) |
 
 ---
@@ -210,7 +242,8 @@ the GlobalView module of Floating APP requires these tweaks and may need to upda
 - [H5GG JavaScript Engine Document](/h5gg-js-doc-en.js)
 - [ANALYSIS.md](ANALYSIS.md) — memory engine optimization & source diff
 - [API-Reference.md](API-Reference.md) — full JS / Lua / bridge API syntax
-- [UI-DESIGN.md](UI-DESIGN.md) — native Vanson-style UI architecture, liquid glass, adaptive layout
+- [UI-DESIGN.md](UI-DESIGN.md) — v10 UI architecture: 7 tabs, memory viewer, favorites, pointer chain, liquid glass
+- [FIXES-10.0.md](FIXES-10.0.md) — root cause + fix for every reported v9 issue (glass, nearby type, console, bridge, HTML)
 - [LUA_BRIDGE_ANALYSIS.md](LUA_BRIDGE_ANALYSIS.md) — dylib reverse engineering & bridge implementation
 - [examples-Lua/gglua-demo.lua](examples-Lua/gglua-demo.lua) — gglua (embedded engine) sample script
 

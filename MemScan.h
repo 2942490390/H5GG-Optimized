@@ -40,6 +40,8 @@
 #include <vector>
 #include <map>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <limits>
 #include <pthread.h>
 
@@ -891,6 +893,10 @@ public:
     void JJNearBySearch(size_t range, const void* target, int type)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return;
+        // [修复] 旧版把存活结果的类型写成 lastNumberType（上一轮的类型），
+        // 导致"邻近搜索没有对应搜索类型的数值"——列表按旧类型读取，值全是错的。
+        // 这里以本次调用传入的 type 为准，并同步更新 lastNumberType。
+        lastNumberType = type;
         int len = JJ_Search_Type_Len[type];
         size_t newCount = 0;
 
@@ -962,7 +968,7 @@ public:
                     if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
                     for (size_t m = 0; m < scratch.size(); m++) {
                         newRegion->slides.push_back(scratch[m]);
-                        if (needType) newRegion->types.push_back((int8_t)(hasType ? lastNumberType : lastNumberType));
+                        newRegion->types.push_back((int8_t)type);
                     }
                     newCount += scratch.size();
                     if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
@@ -988,6 +994,13 @@ public:
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return false;
         return readMemory(buf, addr, (size_t)JJ_Search_Type_Len[type]);
+    }
+
+    // 原始字节读取：内存查看 / Hex dump / 指针链解析使用
+    bool JJReadBlock(void* buf, uint64_t addr, size_t len)
+    {
+        if (!buf || !len || len > 4096) return false;
+        return readMemory(buf, addr, len);
     }
 
     // 批量读取：gg.getValues 使用，一次遍历完成
@@ -1150,6 +1163,114 @@ public:
         firstScanDone = false;
         resultLimitHit = false;
         protCache.clear();
+    }
+};
+
+// ===========================================================================
+// 指针链反向搜索（Pointer Chain / Pointer Scan）
+//
+//  原理：目标地址 T 一定被某个 8 字节指针 P 指向（P + offset == T）；
+//  P 本身又存在于某块可写内存里，如此向上回溯，直到指针落在模块的
+//  静态数据段（模块基址 + 固定偏移）——这就是"基址链"。
+//
+//  性能：每层只扫描一遍可写内存（8 字节对齐），用 64 字节桶哈希把
+//  "值 → 候选目标"的匹配降到 O(1)，避免 O(n·m) 双重循环。
+// ===========================================================================
+struct JJPointerHit {
+    uint64_t where;        // 指针所在的地址
+    uint64_t value;        // 指针的值
+    uint32_t targetIndex;  // 命中的目标序号
+    int64_t  offset;       // target - value
+};
+
+class JJPointerScanner
+{
+public:
+    mach_port_t task;
+    JJPointerScanner(mach_port_t t) : task(t) {}
+
+    void collectRegions(AddrRange range, vector<pair<uint64_t,uint64_t> >& out, bool writableOnly)
+    {
+        out.clear();
+        vm_size_t regionSize = 0;
+        vm_address_t regionBase = range.start;
+        natural_t depth = 1;
+        while (regionBase < range.end && out.size() < (size_t)kJJMaxRegions) {
+            regionBase += regionSize;
+            struct vm_region_submap_info_64 info = {0};
+            mach_msg_type_number_t infoCnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t kr = vm_region_recurse_64(task, &regionBase, &regionSize, &depth,
+                                                    (vm_region_info_t)&info, &infoCnt);
+            if (kr != KERN_SUCCESS) break;
+            if (info.is_submap) { regionSize = 0; depth++; continue; }
+            uint64_t rb = regionBase, rs = regionSize;
+            if (rb >= range.end) break;
+            if (rb + rs > range.end) rs = range.end - rb;
+            if (rb + rs <= range.start) continue;
+            if (writableOnly && !(info.protection & VM_PROT_WRITE)) continue;
+            if (rs < 8) continue;
+            out.push_back(make_pair(rb, rs));
+            if (regionSize == 0) break;
+        }
+    }
+
+    // 单层扫描：在 regions 中寻找指向 targets 附近（0..maxOffset）的指针
+    size_t scan(const vector<uint64_t>& targets,
+                int64_t maxOffset,
+                vector<JJPointerHit>& out,
+                size_t maxTotal,
+                const vector<pair<uint64_t,uint64_t> >& regions,
+                volatile int* cancelFlag)
+    {
+        if (targets.empty() || maxOffset < 0) return 0;
+        out.clear();
+
+        // 64 字节桶：把每个目标登记到其 [t-maxOffset, t] 覆盖的所有桶
+        unordered_map<uint64_t, vector<uint32_t> > buckets;
+        for (uint32_t i = 0; i < (uint32_t)targets.size(); i++) {
+            uint64_t t = targets[i];
+            uint64_t lo = (t > (uint64_t)maxOffset) ? t - (uint64_t)maxOffset : 0;
+            uint64_t b0 = lo >> 6, b1 = t >> 6;
+            if (b1 - b0 > 4096) continue;   // 防御异常大的偏移范围
+            for (uint64_t b = b0; b <= b1; b++) buckets[b].push_back(i);
+        }
+
+        for (size_t ri = 0; ri < regions.size(); ri++) {
+            if (cancelFlag && *cancelFlag) break;
+            uint64_t base = regions[ri].first, size = regions[ri].second;
+            RegionAccessor accessor(task);
+            if (!accessor.open(base, size)) continue;
+            uint64_t pos = 0;
+            while (pos + 8 <= size) {
+                if (cancelFlag && *cancelFlag) break;
+                size_t available = 0;
+                const uint8_t* p = accessor.data((size_t)pos, 8, &available);
+                if (!p || available < 8) break;
+                size_t words = available / 8;
+                for (size_t w = 0; w < words; w++) {
+                    uint64_t v = 0;
+                    memcpy(&v, p + w * 8, 8);
+                    if (v < 0x1000) continue;
+                    unordered_map<uint64_t, vector<uint32_t> >::iterator it = buckets.find(v >> 6);
+                    if (it == buckets.end()) continue;
+                    for (size_t k = 0; k < it->second.size(); k++) {
+                        uint32_t ti = it->second[k];
+                        uint64_t t = targets[ti];
+                        if (t >= v && (t - v) <= (uint64_t)maxOffset) {
+                            JJPointerHit h;
+                            h.where = base + pos + w * 8;
+                            h.value = v;
+                            h.targetIndex = ti;
+                            h.offset = (int64_t)(t - v);
+                            out.push_back(h);
+                            if (out.size() >= maxTotal) return out.size();
+                        }
+                    }
+                }
+                pos += (uint64_t)words * 8;
+            }
+        }
+        return out.size();
     }
 };
 

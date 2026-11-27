@@ -1161,4 +1161,83 @@ var text = h5gg.nativePrompt("请输入名称", "默认值");
 
 ---
 
-*本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，当前构建 `9.0.0-glassui`；含紧凑自适应原生 UI、液态玻璃 Tab、全套搜索类型与联合/邻近/字符串搜索、宿主 Lua 桥接器、原生 Lua 调试控制台）。*
+## 12. v10 新增 API（内存查看 / 收藏 / 指针链 / 脚本文件）
+
+### 12.1 内存读取
+
+| 函数 | 语法 | 返回 | 说明 |
+|---|---|---|---|
+| `readRows` | `h5gg.readRows(["0x1000","0x1004"], "I32")` | `["100","200"]` | 一次桥接批量读一屏；`STR` 按 UTF-8 读到 `\0`（最多 48 字节）。失败项为空串 |
+| `readStringAt` | `h5gg.readStringAt("0x1000", 64)` | `"Player"` | 读取 C 字符串，`maxLen` 上限 512 |
+| `hexDump` | `h5gg.hexDump("0x1000", 256)` | 多行文本 | 每行 `0x%012llX  XX XX …  \|ascii\|`，`len` 上限 1024 |
+| `getValue` / `setValue` | 见 §3 | | 未变；`setValues` 批量写仍是最快的多地址写入方式 |
+
+### 12.2 模块解析
+
+| 函数 | 语法 | 返回 |
+|---|---|---|
+| `getModuleList` | `h5gg.getModuleList()` | `[{name, path, start, end}]`（目标进程已加载 image） |
+| `moduleForAddress` | `h5gg.moduleForAddress("0x104A2C318")` | `{name:"Game", offset:"0x2C318", base:"0x104A00000", path:"/var/..."}` 或 `null` |
+
+> 原生 UI 内部还有 2 秒 TTL 的模块缓存，列表滚动时不会反复解析 dyld。
+
+### 12.3 指针链反向搜索（原生 UI 调用）
+
+```objc
+[h5gg startPointerScan:@"0x16BCDFA20" depth:3 maxOffset:0x400
+              progress:^(int level, int found, BOOL finished) { /* 后台线程 */ }
+            completion:^(NSArray* chains, NSString* error) { /* 主线程 */ }];
+[h5gg cancelPointerScan];
+```
+
+`chains` 元素：
+
+```json
+{
+  "depth": 2,
+  "text": "[0x1048B0A40 + 0x18] → [0x104A2C318 + 0x20] → 0x16BCDFA20",
+  "base": 27269699904,
+  "module": "Game",
+  "moduleOffset": "0xB0A40",
+  "hops": [{"where": 27269699904, "offset": 24}, {"where": 27269988120, "offset": 32}]
+}
+```
+
+- `depth` 1–4，`maxOffset` 0x40–0x4000（UI 提供 0x100/0x400/0x1000/0x4000）。
+- 每层扫描一遍**可写**内存，8 字节对齐；64 字节桶哈希匹配，单层最多保留 6000 个候选。
+- 只有最外层指针落在已加载 image 内（静态基址）才会输出，同时给出 `module + offset`。
+- `progress` 在后台队列回调，UI 需自行切主线程。
+
+### 12.4 脚本文件（内置 IDE 使用）
+
+| 函数 | 语法 | 说明 |
+|---|---|---|
+| `listScriptFiles` | `h5gg.listScriptFiles()` | 列出 `Documents/` 下 `.lua/.js/.txt/.html`，返回 `[{name,path,size}]` |
+| `readTextFile` | `h5gg.readTextFile("a.lua")` | 相对名自动拼 `Documents/`；也接受绝对路径 |
+| `writeTextFile` | `h5gg.writeTextFile("a.lua", code)` | 写 UTF-8；脚本扩展名限制在沙盒内 |
+| `pollLuaOutput` | `h5gg.pollLuaOutput()` | 取出并清空内嵌 Lua 的 `print` 输出（HTML 控制台每 700 ms 轮询） |
+
+### 12.5 收藏地址（原生，持久化）
+
+存储键 `h5gg.favorites.v2`，元素 `{address, type, alias, note, createdAt, lastValue}`。
+UI 通过 `H5GGAddressBook` 单例读写：
+
+```objc
+[[H5GGAddressBook shared] addAddress:@"0x104A2C318" type:@"I32" alias:@"生命值"];
+[[H5GGAddressBook shared] renameAddress:@"0x104A2C318" alias:@"HP"];
+NSArray* list = [[H5GGAddressBook shared] filteredBy:@"生命"];  // 别名/地址/数值/类型
+```
+
+### 12.6 邻近搜索类型修复（行为变更）
+
+v9 的 `JJNearBySearch` 把存活结果的类型写成了**上一次**的 `lastNumberType`，
+导致邻近搜索后列表按旧类型解释内存（例如用 I32 搜索却显示 F32 的值）。
+v10 起：
+
+- 存活结果统一标记为**本次传入的类型**；
+- `lastNumberType` 同步更新，后续 `getResults` / `getValues` 读取正确；
+- 搜索页刷新后，`type` 字段与所选类型一致。
+
+---
+
+*本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，当前构建 `10.0.0-studio`；7 Tab 原生工作台、内存查看、收藏地址、指针链反向搜索、液态玻璃 UI、全套搜索类型、宿主 Lua 桥接器、原生 Lua 控制台、Studio 脚本 IDE）。*

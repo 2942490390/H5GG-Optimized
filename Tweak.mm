@@ -68,11 +68,18 @@ GVData* PGVSharedData = &StaticGVSharedData;
 //引入h5gg的JS引擎头文件
 #include "h5gg.h"
 
+// [v10] UI 基础层：主题 / 液态玻璃 / 极光背景 / 紧凑控件 / Toast / 动作面板 / 页面基类
+// 必须在 h5gg.h 之后（页面用到引擎），在 LuaConsole / NativeUI 之前（二者用到主题）
+#include "H5GGUIBase.h"
+// [v10] 收藏地址簿（NSUserDefaults 持久化）
+#include "H5GGStore.h"
+// [v10] 内存工具：地址行 / 内存查看 / 收藏页 / 指针链面板 / Hex
+#include "H5GGMemoryUI.h"
+
 //原生 Lua 调试控制台（dylib 内输入框 + 执行 + 输出）
 #include "LuaConsole.h"
 
-// [重构] VansonMod 风格原生 UI（液态玻璃 Tab / 横竖屏自适应 / 6 大功能页）
-// 须在 h5gg.h 与 LuaConsole.h 之后，供其访问 h5gg 引擎与控制台视图
+// [v10] 主工作台（7 Tab：主页/搜索/内存/脚本/桥接/控制台/设置）
 #include "H5GGNativeUI.h"
 
 //嵌入图标文件

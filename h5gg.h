@@ -131,6 +131,25 @@ JSExportAs(luaConsoleExec, -(NSString*)luaConsoleExec:(NSString*)code);
 -(BOOL)nativeConfirm:(NSString*)message;
 JSExportAs(nativePrompt, -(NSString*)nativePrompt:(NSString*)message def:(NSString*)def);
 
+// ============================================================
+// v10 新增：内存查看 / 模块解析 / 指针链反向搜索 / 脚本文件读写
+// ============================================================
+-(NSString*)readStringAt:(NSString*)address maxLen:(int)maxLen;
+-(NSString*)hexDump:(NSString*)address length:(int)len;
+-(NSArray*)readRows:(NSArray*)addresses type:(NSString*)type;
+-(NSDictionary*)moduleForAddress:(NSString*)address;
+-(NSArray*)getModuleList;
+
+// 指针链扫描带 block 参数，不放进 JSExport 协议（避免 JS 桥接尝试转换 block）
+-(void)cancelPointerScan;
+
+// 脚本文件（供内置 IDE 页面读写 Documents 下的 .lua/.js/.txt）
+-(NSArray*)listScriptFiles;
+// 内嵌 Lua 的 print 输出（HTML 控制台轮询消费）
+-(NSArray*)pollLuaOutput;
+-(NSString*)readTextFile:(NSString*)path;
+JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString*)text);
+
 @end
 
 @interface h5ggEngine : NSObject <h5ggJSExport>
@@ -145,6 +164,19 @@ JSExportAs(nativePrompt, -(NSString*)nativePrompt:(NSString*)message def:(NSStri
 @property (copy) NSString* globalRangeFrom;
 @property (copy) NSString* globalRangeTo;
 @property (assign) float globalFloatTolerance;
+
+// 指针链扫描代次（用于取消上一次扫描）
+@property (assign) int pointerScanGen;
+// Lua print 输出缓冲（HTML 控制台轮询）
+@property (strong) NSMutableArray* luaOutputBuffer;
+
+// 追加一行 Lua print 输出（供 HTML IDE 轮询）
+-(void)appendLuaOutput:(NSString*)line;
+
+// 指针链：异步逐层回溯（原生 UI 调用；progress 在后台线程，调用方自行切主线程）
+-(void)startPointerScan:(NSString*)address depth:(int)depth maxOffset:(int)maxOffset
+               progress:(void(^)(int level, int found, BOOL finished))progress
+             completion:(void(^)(NSArray* chains, NSString* error))completion;
 @end
 
 // 快速类型解析：避免原来最多 10 次 isEqualToString: 的开销
@@ -183,6 +215,9 @@ static inline int H5GGFastGGType(NSString* type)
     }
     return 0;
 }
+
+// 指针链扫描取消标志（同一时刻只跑一个扫描任务，简单可靠）
+static volatile int gH5GGPtrScanCancel = 0;
 
 @implementation h5ggEngine
 
@@ -1196,6 +1231,308 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
 {
     extern NSString* H5GGLuaConsoleExec(NSString* code);
     return H5GGLuaConsoleExec(code) ?: @"";
+}
+
+// ===========================================================================
+// v10：内存查看 / 模块解析 / 指针链 / 脚本文件
+// ===========================================================================
+-(NSString*)readStringAt:(NSString*)address maxLen:(int)maxLen
+{
+    if (!self.engine || !address.length) return @"";
+    char* err = NULL;
+    UInt64 addr = strtoull(address.UTF8String, &err, [address hasPrefix:@"0x"] ? 16 : 10);
+    if ((err && err[0]) || !addr) return @"";
+    if (maxLen <= 0 || maxLen > 512) maxLen = 64;
+    char buf[520] = {0};
+    size_t n = self.engine->JJReadString(buf, addr, (size_t)maxLen);
+    if (!n) return @"";
+    NSString* s = [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+    if (!s) s = [[NSString alloc] initWithBytes:buf length:n encoding:NSISOLatin1StringEncoding];
+    return s ?: @"";
+}
+
+-(NSString*)hexDump:(NSString*)address length:(int)len
+{
+    if (!self.engine || !address.length) return @"";
+    char* err = NULL;
+    UInt64 addr = strtoull(address.UTF8String, NULL, [address hasPrefix:@"0x"] ? 16 : 10);
+    if ((err && err[0]) || !addr) return @"";
+    if (len <= 0 || len > 1024) len = 256;
+
+    NSMutableString* out = [NSMutableString string];
+    uint8_t buf[16];
+    for (int off = 0; off < len; off += 16) {
+        if (!self.engine->JJReadBlock(buf, addr + off, 16)) break;
+        [out appendFormat:@"0x%012llX  ", addr + off];
+        for (int i = 0; i < 16; i++) {
+            if (i == 8) [out appendString:@" "];
+            [out appendFormat:@"%02X ", buf[i]];
+        }
+        [out appendString:@" |"];
+        for (int i = 0; i < 16; i++) {
+            uint8_t c = buf[i];
+            [out appendFormat:@"%c", (c >= 32 && c < 127) ? c : '.'];
+        }
+        [out appendString:@"|\n"];
+    }
+    return out;
+}
+
+// 内存查看一次读一整屏（20~40 行），避免逐条 JS 桥接
+-(NSArray*)readRows:(NSArray*)addresses type:(NSString*)type
+{
+    NSMutableArray* out = [NSMutableArray arrayWithCapacity:addresses.count];
+    if (!self.engine) return out;
+    BOOL isStr = [type isEqualToString:@"STR"];
+    int jjtype = isStr ? 0 : [self ggtype2jjtype:type];
+    if (!isStr && !jjtype) return out;
+
+    for (NSString* a in addresses) {
+        if (![a isKindOfClass:NSString.class] || !a.length) { [out addObject:@""]; continue; }
+        char* err = NULL;
+        UInt64 addr = strtoull(a.UTF8String, &err, [a hasPrefix:@"0x"] ? 16 : 10);
+        if ((err && err[0]) || !addr) { [out addObject:@""]; continue; }
+
+        if (isStr) {
+            char sbuf[128] = {0};
+            size_t n = self.engine->JJReadString(sbuf, addr, 48);
+            NSString* s = n ? [[NSString alloc] initWithBytes:sbuf length:n encoding:NSUTF8StringEncoding] : nil;
+            if (!s) s = n ? [[NSString alloc] initWithBytes:sbuf length:n encoding:NSISOLatin1StringEncoding] : @"";
+            [out addObject:s ?: @""];
+        } else {
+            UInt8 vb[8] = {0};
+            if (!self.engine->JJReadMemory(vb, addr, jjtype)) { [out addObject:@""]; continue; }
+            [out addObject:[self formartValue:vb byType:type] ?: @""];
+        }
+    }
+    return out;
+}
+
+-(NSArray*)getModuleList
+{
+    if (!self.targetpid) return @[];
+    return getRangesList2(self.targetpid, self.targetport, nil) ?: @[];
+}
+
+-(NSDictionary*)moduleForAddress:(NSString*)address
+{
+    if (!address.length) return nil;
+    UInt64 addr = strtoull(address.UTF8String, NULL, [address hasPrefix:@"0x"] ? 16 : 10);
+    if (!addr) return nil;
+    for (NSDictionary* m in [self getModuleList]) {
+        UInt64 s = strtoull([m[@"start"] UTF8String], NULL, 16);
+        UInt64 e = strtoull([m[@"end"] UTF8String], NULL, 16);
+        if (addr >= s && addr < e) {
+            NSString* full = [m[@"name"] description] ?: @"?";
+            return @{ @"name": full.lastPathComponent ?: full,
+                      @"path": full,
+                      @"base": m[@"start"] ?: @"0x0",
+                      @"offset": [NSString stringWithFormat:@"0x%llX", addr - s]
+                      };
+        }
+    }
+    return nil;
+}
+
+-(void)cancelPointerScan { self.pointerScanGen++; gH5GGPtrScanCancel = 1; }
+
+-(void)startPointerScan:(NSString*)address depth:(int)depth maxOffset:(int)maxOffset
+               progress:(void(^)(int, int, BOOL))progress
+             completion:(void(^)(NSArray*, NSString*))completion
+{
+    if (!self.engine || !address.length) {
+        if (completion) completion(@[], @"地址为空或引擎未就绪");
+        return;
+    }
+    UInt64 target = strtoull(address.UTF8String, NULL, [address hasPrefix:@"0x"] ? 16 : 10);
+    if (!target) { if (completion) completion(@[], @"地址格式错误"); return; }
+
+    if (depth < 1) depth = 1;
+    if (depth > 4) depth = 4;
+    if (maxOffset < 0x40) maxOffset = 0x40;
+    if (maxOffset > 0x4000) maxOffset = 0x4000;
+
+    int gen = ++self.pointerScanGen;
+    gH5GGPtrScanCancel = 0;
+    pid_t pid = self.targetpid;
+    task_port_t port = self.targetport;
+    AddrRange range = [self resolvedRange:nil to:nil];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSArray* modules = getRangesList2(pid, port, nil) ?: @[];
+            NSMutableArray* mods = [NSMutableArray array];
+            for (NSDictionary* m in modules) {
+                UInt64 s = strtoull([m[@"start"] UTF8String], NULL, 16);
+                UInt64 e = strtoull([m[@"end"] UTF8String], NULL, 16);
+                if (e > s) [mods addObject:@{@"name": ([m[@"name"] description] ?: @"?").lastPathComponent,
+                                             @"start": @(s), @"end": @(e)}];
+            }
+
+            JJPointerScanner scanner(port);
+            vector<pair<uint64_t,uint64_t> > regions;
+            scanner.collectRegions(range, regions, true);
+
+            // 每层节点: where(指针槽地址) / target / offset / parent(上一层的下标)
+            NSMutableArray* levels = [NSMutableArray array];
+            NSMutableArray* prevNodes = nil;
+            NSString* error = nil;
+
+            for (int lv = 1; lv <= depth; lv++) {
+                if (gen != self.pointerScanGen) return;   // 已被取消 / 被新任务取代
+
+                vector<uint64_t> targets;
+                if (lv == 1) targets.push_back(target);
+                else {
+                    targets.reserve(prevNodes.count);
+                    for (NSDictionary* n in prevNodes) targets.push_back([n[@"where"] unsignedLongLongValue]);
+                }
+                if (targets.empty()) break;
+
+                vector<JJPointerHit> hits;
+                scanner.scan(targets, maxOffset, hits, 6000, regions, &gH5GGPtrScanCancel);
+                if (gen != self.pointerScanGen) return;
+
+                NSMutableArray* nodes = [NSMutableArray array];
+                std::unordered_set<uint64_t> seenSet;
+                seenSet.reserve(hits.size() * 2 + 8);
+                for (size_t i = 0; i < hits.size(); i++) {
+                    uint64_t where = hits[i].where;
+                    // 去重（同一槽位只保留一条）：哈希集合，避免 O(n²)
+                    if (!seenSet.insert(where).second) continue;
+                    uint64_t tgt = (lv == 1) ? target : [prevNodes[hits[i].targetIndex][@"where"] unsignedLongLongValue];
+                    [nodes addObject:@{ @"where": @(where),
+                                        @"target": @(tgt),
+                                        @"offset": @(hits[i].offset),
+                                        @"parent": @(lv == 1 ? -1 : (NSInteger)hits[i].targetIndex) }];
+                }
+                [levels addObject:nodes];
+
+                if (progress) {
+                    int found = (int)nodes.count;
+                    dispatch_async(dispatch_get_main_queue(), ^{ if (progress) progress(lv, found, NO); });
+                }
+                prevNodes = nodes;
+                if (!nodes.count) break;
+            }
+
+            // 组装链：最外层指针必须落在模块内（静态基址）才有意义
+            NSMutableArray* chains = [NSMutableArray array];
+            for (NSInteger lv = 0; lv < (NSInteger)levels.count && chains.count < 300; lv++) {
+                NSArray* nodes = levels[lv];
+                for (NSDictionary* n in nodes) {
+                    if (chains.count >= 300) break;
+                    UInt64 where = [n[@"where"] unsignedLongLongValue];
+                    NSDictionary* mod = nil;
+                    for (NSDictionary* m in mods) {
+                        UInt64 s = [m[@"start"] unsignedLongLongValue], e = [m[@"end"] unsignedLongLongValue];
+                        if (where >= s && where < e) { mod = m; break; }
+                    }
+                    if (!mod) continue;
+
+                    NSMutableArray* hops = [NSMutableArray array];
+                    NSDictionary* cur = n;
+                    NSInteger levelIdx = lv;
+                    while (cur) {
+                        [hops insertObject:@{ @"where": cur[@"where"], @"offset": cur[@"offset"] } atIndex:0];
+                        NSInteger p = [cur[@"parent"] integerValue];
+                        if (p < 0 || levelIdx <= 0) break;
+                        NSArray* up = levels[levelIdx - 1];
+                        if (p >= (NSInteger)up.count) break;
+                        cur = up[p];
+                        levelIdx--;
+                    }
+
+                    NSMutableString* text = [NSMutableString string];
+                    for (NSInteger i = 0; i < (NSInteger)hops.count; i++) {
+                        UInt64 w = [hops[i][@"where"] unsignedLongLongValue];
+                        long long off = [hops[i][@"offset"] longLongValue];
+                        [text appendFormat:@"[0x%llX%@ + 0x%llX] → ", w, @"", (unsigned long long)off];
+                    }
+                    [text appendFormat:@"0x%llX", target];
+
+                    [chains addObject:@{ @"depth": @(hops.count),
+                                         @"text": text,
+                                         @"base": n[@"where"],
+                                         @"module": mod[@"name"],
+                                         @"moduleOffset": [NSString stringWithFormat:@"0x%llX",
+                                                           where - [mod[@"start"] unsignedLongLongValue]],
+                                         @"hops": hops }];
+                }
+            }
+
+            if (!chains.count && !error) {
+                error = [NSString stringWithFormat:@"未找到可用的静态基址链（可尝试增大偏移范围或深度）\n候选层数 %lu", (unsigned long)levels.count];
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (gen != self.pointerScanGen) return;
+                if (progress) progress(depth, (int)chains.count, YES);
+                if (completion) completion(chains, error);
+            });
+        }
+    });
+}
+
+-(void)appendLuaOutput:(NSString*)line
+{
+    if (!line.length) return;
+    @synchronized (self) {
+        if (!self.luaOutputBuffer) self.luaOutputBuffer = [NSMutableArray array];
+        [self.luaOutputBuffer addObject:line];
+        while (self.luaOutputBuffer.count > 200)
+            [self.luaOutputBuffer removeObjectAtIndex:0];
+    }
+}
+
+-(NSArray*)pollLuaOutput
+{
+    @synchronized (self) {
+        if (!self.luaOutputBuffer.count) return @[];
+        NSArray* out = [self.luaOutputBuffer copy];
+        [self.luaOutputBuffer removeAllObjects];
+        return out;
+    }
+}
+
+-(NSArray*)listScriptFiles
+{
+    NSString* doc = [NSString stringWithFormat:@"%@/Documents", NSHomeDirectory()];
+    NSArray* files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:doc error:nil] ?: @[];
+    NSMutableArray* out = [NSMutableArray array];
+    for (NSString* f in files) {
+        NSString* low = f.lowercaseString;
+        if (!([low hasSuffix:@".lua"] || [low hasSuffix:@".js"] || [low hasSuffix:@".txt"] || [low hasSuffix:@".html"])) continue;
+        NSString* path = [doc stringByAppendingPathComponent:f];
+        NSDictionary* attr = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+        [out addObject:@{ @"name": f, @"path": path,
+                          @"size": @([attr[NSFileSize] longLongValue] ?: 0) }];
+    }
+    return out;
+}
+
+-(NSString*)readTextFile:(NSString*)path
+{
+    if (![path isKindOfClass:NSString.class] || !path.length) return @"";
+    NSString* p = path;
+    if (![p isAbsolutePath])
+        p = [NSString stringWithFormat:@"%@/Documents/%@", NSHomeDirectory(), path];
+    NSString* s = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+    return s ?: @"";
+}
+
+-(BOOL)writeTextFile:(NSString*)path content:(NSString*)text
+{
+    if (![path isKindOfClass:NSString.class] || !path.length) return NO;
+    NSString* p = path;
+    if (![p isAbsolutePath])
+        p = [NSString stringWithFormat:@"%@/Documents/%@", NSHomeDirectory(), path];
+    if ([p.pathExtension.lowercaseString isEqualToString:@"lua"] ||
+        [p.pathExtension.lowercaseString isEqualToString:@"js"]) {
+        // 只允许写入沙盒内的脚本目录，避免脚本误改系统文件
+        if (![p hasPrefix:NSHomeDirectory()]) return NO;
+    }
+    return [[text ?: @"" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:p atomically:YES];
 }
 
 @end

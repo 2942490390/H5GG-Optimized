@@ -43,7 +43,8 @@ typedef struct {
     CGRect lastAppliedRect;   // 最近一次生效的矩形（供查询/还原）
 } H5GGWindowLayout;
 
-static H5GGWindowLayout gWindowLayout = {NO, 60, NO, {0,0,0,0}, NO, YES, {0,0,0,0}};
+// v10：默认 94%（工作台信息密度高，60% 在手机上只有 220pt 宽，7 个 Tab 会挤成一团）
+static H5GGWindowLayout gWindowLayout = {NO, 94, NO, {0,0,0,0}, NO, YES, {0,0,0,0}};
 
 // clamp 工具
 static inline CGFloat H5GGClamp(CGFloat v, CGFloat lo, CGFloat hi) {
@@ -67,7 +68,7 @@ static inline CGFloat H5GGClamp(CGFloat v, CGFloat lo, CGFloat hi) {
 // 设置为任意矩形（-1/-1 表示保持当前 origin）
 + (void)setRectX:(CGFloat)x y:(CGFloat)y w:(CGFloat)w h:(CGFloat)h;
 
-// 重置为默认（屏幕 60%，居中）
+// 重置为默认（屏幕 94%，居中）
 + (void)reset;
 
 // 当前矩形字典，供 JS 查询
@@ -211,7 +212,7 @@ static inline CGFloat H5GGClamp(CGFloat v, CGFloat lo, CGFloat hi) {
 + (void)reset
 {
     void (^work)(void) = ^{
-        gWindowLayout.scalePercent = 60;
+        gWindowLayout.scalePercent = 94;
         gWindowLayout.fullscreen = NO;
         gWindowLayout.hasUserRect = NO;
         gWindowLayout.followOrientation = YES;

@@ -1,947 +1,667 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-<title>H5GG</title>
-<!--设置手机显示模式, 填满宽度,原尺寸显示,禁止双指缩放-->
-<meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no" />
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<!--CSS外观样式表-->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<title>H5GG Studio</title>
 <style>
-html {
-    zoom:1.2; /*在手机上显示整体放大1.2倍*/
+:root{
+  --bg:#07080e; --txt:#e9edf7; --dim:#8b94a9; --line:rgba(255,255,255,.085);
+  --card:rgba(255,255,255,.052); --card2:rgba(255,255,255,.085);
+  --acc:#7c5cff; --acc2:#22d3ee; --ok:#34d399; --err:#ff5c72; --warn:#fbbf24;
+  --code-size:11.5px; --code-lh:18px;
 }
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;padding:0;background:var(--bg);color:var(--txt);
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+  overflow:hidden;-webkit-text-size-adjust:100%}
+body::before{content:"";position:fixed;left:-25%;top:-25%;width:150%;height:150%;
+  background:
+    radial-gradient(38% 32% at 14% 6%, rgba(124,92,255,.38), rgba(124,92,255,0) 70%),
+    radial-gradient(32% 28% at 88% 10%, rgba(34,211,238,.26), rgba(34,211,238,0) 72%),
+    radial-gradient(46% 38% at 78% 98%, rgba(236,72,153,.22), rgba(236,72,153,0) 72%),
+    radial-gradient(40% 40% at 0% 92%, rgba(59,130,246,.18), rgba(59,130,246,0) 72%);
+  pointer-events:none;z-index:0}
+button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.app{position:relative;z-index:1;height:100%;display:grid;
+  grid-template-rows:46px 38px minmax(0,1fr) minmax(110px,31%) 20px;
+  gap:7px;padding:7px 8px 6px}
+.panel{background:linear-gradient(180deg,rgba(255,255,255,.075),rgba(255,255,255,.028));
+  border:1px solid var(--line);border-radius:14px;
+  box-shadow:0 10px 28px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.14);
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 
-body {
-    width: 100%;
-    height: 100%;
-    background-color: rgba(255,255,255,0.8);
-}
-* {
-    /*默认文字颜色*/
-    color: #000;
-    font-size: 12px;
-    font-family: Arial, sans-serif;
-    
-   -webkit-tap-highlight-color: transparent;
-   outline: none;
-    
-    /*默认布局边框:灰色虚线, 开启这个方便查看布局*/
-    /*/
-     border: 1px dashed gray;/**/
-    
-}
+/* header */
+.hdr{display:flex;align-items:center;padding:0 10px;border-radius:12px;
+  background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.03));
+  border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.16);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+.logo{width:26px;height:26px;margin-right:8px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:11px;letter-spacing:.3px;color:#fff;
+  background:linear-gradient(140deg,#8b5cf6,#22d3ee);
+  box-shadow:0 4px 12px rgba(124,92,255,.45),inset 0 1px 0 rgba(255,255,255,.5)}
+.brand{display:flex;align-items:center;min-width:0;margin-right:8px}
+.brand .t{font-size:12.5px;font-weight:700;letter-spacing:.2px;line-height:1.1}
+.brand .s{font-size:9px;color:var(--dim);line-height:1.1;margin-top:1px}
+.chips{display:flex;margin-left:auto;min-width:0;overflow:hidden}
+.chip + .chip{margin-left:5px}
+.chip{font-size:9px;color:#cfd6e6;background:rgba(255,255,255,.07);
+  border:1px solid var(--line);border-radius:999px;padding:3px 8px;white-space:nowrap;
+  font-variant-numeric:tabular-nums}
+.chip b{color:var(--acc2);font-weight:700}
+.ico{width:26px;height:26px;margin-left:5px;border-radius:8px;background:rgba(255,255,255,.075);
+  border:1px solid var(--line);font-size:12px;color:#dfe5f2;display:flex;align-items:center;justify-content:center}
+.ico:active{background:rgba(255,255,255,.16)}
 
-*:not(input,checkbox,textarea) {
-    /*禁止文本选择*/
-   -webkit-touch-callout: none;
-   -webkit-user-select: none;
-   user-select: none; /* Non-prefixed version, currently */
-}
+/* toolbar */
+.bar{display:flex;align-items:center;min-width:0;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
+.bar > *{margin-right:6px;flex:0 0 auto}
+.bar > .spacer{margin-right:0}
+.seg{display:flex;background:rgba(255,255,255,.06);border:1px solid var(--line);
+  border-radius:9px;padding:2px;flex:0 0 auto}
+.seg span{font-size:10px;font-weight:700;color:var(--dim);padding:4px 10px;border-radius:7px;letter-spacing:.2px}
+.seg span.on{color:#fff;background:linear-gradient(135deg,#7c5cff,#5b8cff);
+  box-shadow:0 2px 8px rgba(124,92,255,.45),inset 0 1px 0 rgba(255,255,255,.35)}
+.btn{height:26px;padding:0 11px;border-radius:8px;font-size:10.5px;font-weight:700;
+  color:#dfe5f2;background:rgba(255,255,255,.075);border:1px solid var(--line);white-space:nowrap}
+.btn:active{background:rgba(255,255,255,.17)}
+.btn.primary{color:#fff;background:linear-gradient(135deg,#8b5cf6,#6d5bff 55%,#22d3ee);
+  border-color:transparent;box-shadow:0 4px 14px rgba(124,92,255,.4),inset 0 1px 0 rgba(255,255,255,.4)}
+.btn.primary:active{filter:brightness(1.15)}
+.spacer{flex:1 1 auto}
+.hint{font-size:9px;color:var(--dim);white-space:nowrap;overflow:hidden}
 
-input {
-    background-color: rgba(0,0,0,0);
-    height: 25px;
-}
+/* editor */
+.editor{position:relative;display:grid;grid-template-columns:36px minmax(0,1fr);
+  background:linear-gradient(180deg,rgba(10,12,20,.86),rgba(10,12,20,.72));
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  box-shadow:0 10px 28px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.1)}
+.editor::after{content:"";position:absolute;left:0;top:0;right:0;height:1px;
+  background:linear-gradient(90deg,rgba(124,92,255,.7),rgba(34,211,238,.55),transparent);opacity:.55}
+.gutter{overflow:hidden;padding:9px 0 9px;text-align:right;
+  background:rgba(255,255,255,.022);border-right:1px solid rgba(255,255,255,.05);
+  color:#4d5670;font:var(--code-size)/var(--code-lh) ui-monospace,"SF Mono",Menlo,monospace;
+  -webkit-user-select:none;user-select:none}
+#gutterInner{will-change:transform;white-space:pre;padding-right:6px}
+#code{width:100%;height:100%;resize:none;border:0;outline:0;background:transparent;
+  color:#e6ebf7;padding:9px 10px 18px;margin:0;
+  font:var(--code-size)/var(--code-lh) ui-monospace,"SF Mono",Menlo,monospace;
+  -webkit-appearance:none;caret-color:#7c5cff;tab-size:2;white-space:pre;overflow:auto}
+#code::selection{background:rgba(124,92,255,.35)}
 
-button {
-    height: 28px;
-    color: #3393EF;
-    background-color: #84848450;
-    display: inline-block;
-    cursor: pointer;
-    text-align: center;
-    text-decoration: none;
-    outline: none;
-    border: none;
-    border-radius: 5px;
-    padding: 0 2px;
-    margin: 2px;
-}
+/* console */
+.console{display:grid;grid-template-rows:26px minmax(0,1fr);min-height:0;
+  background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.022));
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  box-shadow:0 10px 28px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.12)}
+.chead{display:flex;align-items:center;padding:0 9px;font-size:9.5px;
+  color:var(--dim);letter-spacing:.3px;border-bottom:1px solid rgba(255,255,255,.06);
+  background:rgba(255,255,255,.022)}
+.dot{width:6px;height:6px;border-radius:50%;margin-right:6px;background:var(--ok);
+  box-shadow:0 0 8px rgba(52,211,153,.8)}
+.grow{flex:1 1 auto}
+.mini{font-size:9px;margin-left:6px;color:var(--dim);padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.06)}
+.mini:active{background:rgba(255,255,255,.15)}
+.cout{overflow:auto;padding:6px 9px 10px;font:10.5px/1.5 ui-monospace,"SF Mono",Menlo,monospace;
+  -webkit-overflow-scrolling:touch}
+.ln{display:block;padding:1px 0;word-break:break-word;white-space:pre-wrap}
+.ln .ts{color:#4a536b;font-size:9px;margin-right:6px;font-variant-numeric:tabular-nums}
+.ln .tx{color:#c7cfe2}
+.ln.ok .tx{color:#9ff0cd}.ln.err .tx{color:#ff9aa8}.ln.warn .tx{color:#ffd88a}
+.ln.sys .tx{color:#8ea0ff}
+.ln.cmd .tx{color:#e9edf7}
+.ln.cmd .tx b{color:var(--acc2);font-weight:700}
 
-button:active {
-    background-color: #fff;
-    transform: translateY(2px);
-}
+/* status */
+.status{display:flex;align-items:center;padding:0 4px;font-size:9px;color:#5f6880;
+  font-variant-numeric:tabular-nums}
+.status > span{margin-right:10px}
+.status .grow{flex:1;margin-right:0}
 
-input[type=radio]  {
-    width:16px;
-    height:16px;
-    margin-right:6px;
-    border:none;
-    outline-style:none;
-    -webkit-appearance:none;
-    vertical-align:middle;
-    border:1px solid #686868F0;
-    border-radius:50%;
-    margin:6px 2px;
-}
-input[type=radio]:checked {
-    border:5px solid #2F7DCDF0;
-    background:#E8E8E8;
-}
-    
-input[type=checkbox]{
- visibility: hidden;
- vertical-align:middle; margin-bottom:2px;
- cursor: pointer;
- position: relative;
- width: 24px;
- height: 24px;
-}
-input[type=checkbox]::after{
- position: absolute;
- top: 0;
- margin-top:2px;
- width: 14px; height: 14px;
- border: 1px solid #686868;
- border-radius: 3px;
- background-color: rgba(0,0,0,0);
- display: inline-block;
- visibility: visible;
- text-align: center;
- content: ' ';
-}
-input[type=checkbox]:checked::after{
- content: "✓";
- color: #FFF;
- border-color: #B8B8B8;
- background-color: #4498F7;
- font-size: 12px;
- font-weight: bold;
-}
+/* drawer */
+.scrim{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;
+  transition:opacity .18s ease;z-index:20}
+.scrim.on{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;bottom:0;width:min(78%,300px);z-index:21;
+  background:linear-gradient(180deg,#12141f,#0b0d15);
+  border-right:1px solid var(--line);box-shadow:18px 0 44px rgba(0,0,0,.5);
+  transform:translateX(-102%);transition:transform .22s cubic-bezier(.3,.9,.35,1);
+  display:flex;flex-direction:column;padding:10px}
+.drawer.right{left:auto;right:0;border-right:0;border-left:1px solid var(--line);
+  transform:translateX(102%);box-shadow:-18px 0 44px rgba(0,0,0,.5)}
+.drawer.on{transform:translateX(0)}
+.dhead{display:flex;align-items:center;padding:2px 2px 8px;
+  border-bottom:1px solid var(--line);margin-bottom:8px}
+.dhead .t{font-size:12px;font-weight:700;margin-right:8px}
+.dhead .x{margin-left:auto;width:24px;height:24px;border-radius:7px;background:rgba(255,255,255,.07);
+  display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--dim)}
+.dlist{overflow:auto;flex:1 1 auto;-webkit-overflow-scrolling:touch}
+.fitem{display:flex;align-items:center;padding:8px;border-radius:9px;
+  border:1px solid transparent}
+.fitem:active{background:rgba(255,255,255,.07)}
+.fitem .n{font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fitem .m{font-size:8.5px;color:var(--dim);margin-top:1px}
+.fitem .badge{font-size:8px;color:var(--acc2);border:1px solid rgba(34,211,238,.35);
+  background:rgba(34,211,238,.08);border-radius:5px;padding:1px 5px;margin-left:auto}
+.empty{color:var(--dim);font-size:10px;text-align:center;padding:26px 10px;line-height:1.7}
 
-input[type=range] {
-  -webkit-appearance: none;
-}
-input[type=range]:focus {
-  outline: none;
-}
-input[type=range]::-webkit-slider-runnable-track {
-  height: 15px;
-  cursor: pointer;
-  animate: 0.2s;
-  background: #68686830;
-  border-radius: 1.3px;
-  border: 0.2px solid #010101;
-}
-input[type=range]::-webkit-slider-thumb {
-  border: 1px solid #000000;
-  height: 18px;
-  width: 16px;
-  border-radius: 3px;
-  background: #EEEEEEE0;
-  cursor: pointer;
-  -webkit-appearance: none;
-  margin-top: -2px;
-}
-input[type=range]:focus::-webkit-slider-runnable-track {
-  background: #367ebd;
-}
+.api{padding:7px 8px;border-radius:9px;border:1px solid var(--line);margin-bottom:6px;
+  background:rgba(255,255,255,.032)}
+.api .sig{font:10px/1.4 ui-monospace,Menlo,monospace;color:#cfe0ff}
+.api .sig b{color:var(--acc2)}
+.api .desc{font-size:9px;color:var(--dim);margin-top:2px}
+.api:active{background:rgba(124,92,255,.16)}
 
-.menubox {
-    display: inline;
-    padding: 5px;
-    width: 300px;
-    height: 20px;
-    line-height: 20px; /*height和line-height设置一样即可文字垂直居中*/
-    text-align:center;
-    background-color: #E8E8E890;
-    border-radius: 5px;
-}
-.menubox.current {
-    color: #E8E8E8;
-    background-color: #848484;
-}
+/* template menu */
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;padding:10px 10px 16px;
+  background:linear-gradient(180deg,#141725,#0b0d15);border-top:1px solid var(--line);
+  border-radius:18px 18px 0 0;transform:translateY(102%);
+  transition:transform .24s cubic-bezier(.3,.9,.35,1);box-shadow:0 -18px 44px rgba(0,0,0,.55)}
+.sheet.on{transform:translateY(0)}
+.sheet .h{font-size:10px;color:var(--dim);padding:2px 4px 8px;letter-spacing:.3px}
+.sheet .it{display:flex;align-items:center;justify-content:space-between;
+  padding:10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:6px;
+  border:1px solid var(--line)}
+.sheet .it .a{font-size:11.5px;font-weight:600}
+.sheet .it .b{font-size:9px;color:var(--dim);margin-top:1px}
+.sheet .it:active{background:rgba(124,92,255,.18)}
 
-.menuview {
-    display:none;
+@media (orientation:landscape) and (min-width:620px){
+  .app{grid-template-columns:minmax(0,1fr) 34%;grid-template-rows:46px 38px minmax(0,1fr) 20px}
+  .hdr,.bar,.status{grid-column:1/3}
+  .editor{grid-column:1;grid-row:3}
+  .console{grid-column:2;grid-row:3}
+  .status{grid-row:4}
+  .hint{display:inline}
 }
-
-.menuview.current {
-    display:block;
-    overflow-x: hidden;
-    overflow-y: auto;
+@media (orientation:portrait){
+  .hint{display:none}
+  .chip.pid{display:none}
 }
-    
-/* 滚动条整体部分 */
-.scrollbar {
-    overflow-x: hidden;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-}
-.scrollbar::-webkit-scrollbar {
-    width: 5px; /* 纵向滚动条宽度 */
-    height: 5px;/* 横向滚动条高度 */
-    background-color: #F5F5F5; /* 滚动条整体背景，一般被覆盖着 */
-}
-/* 滚动条的轨道（里面装有Thumb） */
-.scrollbar::-webkit-scrollbar-track {
-    -webkit-box-shadow: inset 0 0 6px rgba(0,0,0,0.3); /* 滚动条轨道阴影 */
-    /*border-radius: 10px; /* 滚动条轨道圆角 */
-    background-color: #F5F5F5; /* 滚动条轨道背景 */
-}
-/* 滚动条里面的滑块 */
-.scrollbar::-webkit-scrollbar-thumb {
-    border-radius: 15px; /* 滚动条滑块圆角 */
-    -webkit-box-shadow: inset 0 0 6px rgba(0,0,0,.3); /* 滚动条滑块阴影 */
-    background-color: #B8B8B8; /* 滚动条滑块颜色 */
-}
-
-.popup_container {
-    position:absolute;
-    z-index: 1000;
-    left:50%;
-    top:0;
-}
-    
-#popup_search_edit {
-    display:none;
-    text-align: center;
-    background-color: #FDFDFD;
-    width:200px;
-    height:150px;
-    position:absolute;
-    left:-100px; top:50px;
-    border:1px solid #B8B8B880;
-    border-radius: 5px;
-    padding: 10px;
-}
-    
-#popup_progress {
-    display:none;
-    text-align: center;
-    background-color: #FDFDFD;
-    width:200px;
-    height:20px;
-    position:absolute;
-    left:-100px; top:100px;
-    border:1px solid #B8B8B880;
-    border-radius: 5px;
-    padding: 10px;
-    z-index: 2000;
-}
-    
-#popup_loadscripts {
-    display:none;
-    text-align: center;
-    background-color: #FDFDFD;
-    width:250px;
-    height:220px;
-    position:absolute;
-    left:-125px; top:20px;
-    border:1px solid #B8B8B880;
-    border-radius: 5px;
-    padding: 10px;
-}
-
-#popup_proclist {
-    display:none;
-    text-align: center;
-    background-color: #FDFDFD;
-    width:180px;
-    max-height:200px;
-    position:absolute;
-    left:-90px; top:50px;
-    border:1px solid #B8B8B880;
-    border-radius: 5px;
-    padding: 10px;
-}
-
-#popup_proclist button {
-    display: block;
-    width: 100%;
-    height: 26px;
-    border-radius: 2px;
-    font-weight:bold;
-    color: black;
-    text-align: left;
-    background-color: #00000005;
-}
-
-table.datatype {
-    border: 1px solid red;
-    border-radius: 2px;
-    border-collapse: collapse;
-    border-style:hidden;
-    box-shadow: 0 0 0 1px #3393EF;
-}
-
-.datatype td {
-    cursor: hand;
-    padding: 5px;
-    color: #3393EF;
-    border: 1px solid #3393EF;
-    width: 22px;
-    height: 15px;
-    text-align: center;
-}
-
-.datatype td.selected {
-    color: white;
-    background-color: #3393EF;
-}
-
-.maskview {
-    display: none;
-    position: absolute;
-    left: 0px;
-    top: 0px;
-    width: 100%;
-    height: 100%;
-    filter: alpha(opacity=60);
-    background-color: #777;
-    z-index: 1;
-    opacity:0.5;
-}
-
-#listdiv {
-    display:block;
-    overflow-x:hidden;
-    overflow-y:scroll;
-    height:100%;
-}
-
-#resultList tr.hilight td{
-    color: #3393EF;
-}
-
-#resultList td {
-    border-bottom:solid 1px #D1D1D1;
-}
-#resultList td font {
-    font-size:12px;color:#848484
-}
-
 </style>
+</head>
+<body>
+<div class="app">
+  <header class="hdr">
+    <div class="brand">
+      <div class="logo">GG</div>
+      <div>
+        <div class="t">H5GG Studio</div>
+        <div class="s" id="engineState">Engine ready</div>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip" id="chipRes">Results <b>0</b></span>
+    </div>
+    <button class="ico" id="btnFiles" aria-label="Scripts">☰</button>
+    <button class="ico" id="btnHelp" aria-label="API reference">?</button>
+  </header>
+
+  <div class="bar">
+    <div class="seg" id="langSeg">
+      <span class="on" data-lang="lua">Lua</span><span data-lang="js">JS</span>
+    </div>
+    <button class="btn primary" id="btnRun">▶ Run</button>
+    <button class="btn" id="btnSave">Save</button>
+    <button class="btn" id="btnNew">New</button>
+    <button class="btn" id="btnTpl">Templates</button>
+    <div class="spacer"></div>
+    <span class="hint">⌘/Ctrl + Enter to run</span>
+  </div>
+
+  <section class="editor">
+    <div class="gutter" id="gutter"><div id="gutterInner">1</div></div>
+    <textarea id="code" spellcheck="false" autocapitalize="off" autocorrect="off"
+      autocomplete="off" wrap="off"></textarea>
+  </section>
+
+  <section class="console" id="consolePanel">
+    <div class="chead">
+      <span class="dot" id="stateDot"></span>Output
+      <span class="grow"></span>
+      <button class="mini" id="btnFold">Hide</button>
+      <button class="mini" id="btnClear">Clear</button>
+    </div>
+    <div class="cout" id="out"></div>
+  </section>
+
+  <footer class="status">
+    <span id="stPos">Ln 1, Col 1</span>
+    <span id="stLen">0 chars</span>
+    <span class="grow"></span>
+    <span id="stMsg">Ready</span>
+  </footer>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<aside class="drawer" id="drawer">
+  <div class="dhead"><span class="t">Scripts</span>
+    <button class="x" data-close="drawer">✕</button></div>
+  <div class="dlist" id="fileList"></div>
+</aside>
+
+<aside class="drawer right" id="help">
+  <div class="dhead"><span class="t">API Reference</span>
+    <button class="x" data-close="help">✕</button></div>
+  <div class="dlist" id="apiList"></div>
+</aside>
+
+<div class="sheet" id="sheet">
+  <div class="h">Insert a template (click to write into the editor)</div>
+  <div id="tplList"></div>
+</div>
 
 <script>
+(function(){
+  "use strict";
 
-var h5gg_jquery_stub;
+  var code = document.getElementById('code');
+  var gutterInner = document.getElementById('gutterInner');
+  var out = document.getElementById('out');
+  var stPos = document.getElementById('stPos');
+  var stLen = document.getElementById('stLen');
+  var stMsg = document.getElementById('stMsg');
+  var chipRes = document.getElementById('chipRes');
+  var engineState = document.getElementById('engineState');
+  var stateDot = document.getElementById('stateDot');
 
-if(typeof $ == 'undefined')
-    document.write("<script src=\"https://apps.bdimg.com/libs/jquery/2.1.4/jquery.min.js\"><\/script>");
+  var lang = 'lua';
+  var currentName = 'untitled.lua';
+  var dirty = false;
 
-//根据选择的有符号/无符号数确定搜索类型
-function h5ggType(type)
-{
-    if($("input:radio[name=numtype]:checked").val()=="unsigned") {
-        switch(type) {
-            case "I8":
-                return "U8";
-            case "I16":
-                return "U16";
-            case "I32":
-                return "U32";
-            case "I64":
-                return "U64";
-        }
-    }
-    
-    return type;
-}
+  /* ---------------- utils ---------------- */
+  function pad2(n){ return n < 10 ? '0' + n : '' + n; }
+  function now(){ var d = new Date(); return pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds()); }
+  function esc(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;');
+  }
+  function toast(msg, kind){
+    stMsg.textContent = msg || '';
+    stMsg.style.color = kind === 'err' ? 'var(--err)' : (kind === 'ok' ? 'var(--ok)' : '');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function(){ stMsg.style.color=''; stMsg.textContent='Ready'; }, 4000);
+  }
 
-    
-//页面显示完毕事件
-document.addEventListener("DOMContentLoaded", function(){
+  /* ---------------- console ---------------- */
+  function log(msg, kind){
+    var d = document.createElement('div');
+    d.className = 'ln ' + (kind || '');
+    d.innerHTML = '<span class="ts">' + now() + '</span><span class="tx">' + esc(msg) + '</span>';
+    out.appendChild(d);
+    while (out.children.length > 400) out.removeChild(out.firstChild);
+    out.scrollTop = out.scrollHeight;
+  }
+  document.getElementById('btnClear').onclick = function(){ out.innerHTML = ''; };
 
-    if(typeof $ == 'undefined') {
-        alert("jquery load failed!");
-        return;
-    }
-
-    /*禁止文本选择和拖动*/
-    document.body.onselectstart = document.body.ondrag = function(){
-        return false;
-    }
-    //文本框等输入完毕后页面自动滚动到顶部
-    $("input").blur(function(){
-        window.scroll(0,0);
-    });
-    
-    //激活webkit的button:active
-    document.body.addEventListener('touchstart', function () {});
-    
-    //绑定菜单点击切换子页面
-    $("div.menubox").unbind('click').click(function(){
-        $("div.menubox").removeClass("current");
-        $("div.menuview").removeClass("current");
-        $(this).addClass("current");
-        
-        var menuid = $(this).attr("menu");
-        $("div#"+menuid).addClass("current");
-    });
-    
-    $("#datavalue").focus(function(){
-        var input = $(this);
-        input.attr("type","number");
-        setTimeout(function(){
-            input.attr("type","text");
-        }, 500);
-    });
-    
-    
-    $("#crossproc").click(function() {
-        $("#popup_proclist").show();
-        $("#maskview").show();
-    });
-        
-    if(typeof h5gg!='undefined')
-    {
-        
-        $("#version").text(h5gg_internel_version);
-        
-        //清除设计演示的结果列表
-        onClickClearResults();
-    
-        //设置标题栏区域可拖动悬浮窗
-        setWindowDrag(0, 0, 400, 80);
-        
-        //布局调整函数
-        setLayoutAction(function(w,h) {
-            var width = 370; var height = 370; //默认尺寸
-            if(w<h) {
-                height = 600; //竖屏模式加大显示高度
-            }
-            width = Math.min(width, w); //适配iPad浮窗, 最大宽度不超出
-            height = Math.min(height, h); //适配老设备, 最大高度不超出
-            var x = (w-width)/2;
-            var y = (h-height)/2;
-            if(w<h) {
-                y = Math.max(20, y);
-                height = Math.min(height, h-y);
-            }
-            setWindowRect(x,y,width,height);
-        });
-
-        var checkprocs = function()
-        {
-            var procs = h5gg.getProcList();
-            if(procs)  //不为空(null)说明是具有跨进程权限
-            {
-                refreshProcList(procs);
-                $("#crossproc").show();
-                $("#closeMenu").hide();
-                
-                if(!$("#procname").attr('pid')) {
-                    $("#popup_proclist").show();
-                    $("#maskview").show();
-                    $("#procname").text('');
-                }
-                
-                setInterval(function(){
-                    if($("#popup_proclist").is(":visible"))
-                        refreshProcList(h5gg.getProcList());
-
-                    if($("#procname").attr('pid'))
-                    {
-                        var procs = h5gg.getProcList();
-                        var alive = false;
-                        for(var i=0; i<procs.length; i++) {
-                            if(procs[i].pid == $("#procname").attr('pid')) {
-                                alive=true;
-                                break;
-                            }
-                        }
-                        
-                        if(!alive) {
-                            alert("Target process terminated\n\nPlease click on the title bar to select a new target");
-                            $("#procname").removeAttr('pid');
-                            $("#procname").text('');
-                        }
-                    }
-                    
-                }, 1500);
-                
-            } else  {
-                $("#crossproc").hide();
-            }
-            
-        }; //end of checkprocs
-        
-        checkprocs();
-        //setInterval(checkprocs, 1500);
-    
-    } //end of h5gg check
-    
-    //点击结果列表里面的地址时弹出修改窗口, 要在listdiv刷新html之后绑定
-    $("table#resultList").on('click','tr', function()
-    {
-        $("table#resultList tr").removeClass("hilight");
-        $(this).addClass("hilight");
-        
-        var address = $(this).attr("address");
-        var datatype = $(this).attr("datatype");
-        var datavalue = $(this).attr("datavalue");
-        
-        //读取该地址最新数据
-        if(typeof h5gg!='undefined')
-            datavalue = h5gg.getValue(address, h5ggType(datatype));
-        
-        showPopView("&nbsp;&nbsp;Edit&nbsp;&nbsp;", function(type, value){
-            
-            if(!h5gg.setValue(address, value, h5ggType(type))) {
-                alert("The modification failed, the address may be invalid!");
-            }
-            
-            onClickRefreshResults();
-            
-        }, datatype, datavalue);
-    });
-});
-
-function refreshProcList(procs)
-{
-    $("#proctable button").remove();
-    
-    for(var i=0; i<procs.length; i++) {
-        var proc = procs[i];
-        var btn = $("<button>"+proc.name+"</button>");
-        btn.attr("pid", proc.pid);
-        btn.click(function()
-        {
-            if(!h5gg.setTargetProc($(this).attr('pid'))) {
-                alert("Cannot Select Target!");
-                return;
-            }
-            
-            onClickClearResults();
-            
-            $("#procname").attr('pid', $(this).attr('pid'));
-            $("#procname").text($(this).text());
-            $("#popup_proclist").hide();
-            $("#maskview").hide();
-        });
-        
-        $("#proctable").append(btn);
-    }
-}
-
-function refreshLocalSrcipts()
-{
-    $("table#localjslist tr").remove();
-    
-    var jsfiles = h5gg.getLocalScripts();
-
-    setTimeout(function(){
-        
-        if(jsfiles.length==0) {
-            $("table#localjslist tbody").append("<tr><td colspan=2>Searching App's Documents Directory...<br/>Searching .app Bundle Directory...<br/>No (*.js) or (*.html) files found!</td></td>");
-        }
-        
-        $("table#localjslist tbody").append('<tr><td style="border-right-style:none; color:blue">Browser on File App</td><td style="border-left-style:none;width:45px"><button onclick="h5gg.pickScriptFile(onClickLoadScript)">Load</button></td></tr>');
-        
-        for(var i=0; i<jsfiles.length; i++) {
-            var row = '<tr><td style="border-right-style:none;font-weight:bold;color:green">'+jsfiles[i].name+'</td><td style="border-left-style:none;width:45px"><button onclick="onClickLoadScript(\''+jsfiles[i].path+'\')">Load</button></td></tr>';
-            $("table#localjslist tbody").append(row);
-        }
-    }, 300);
-}
-
-function onShowLoadScript(show)
-{
-    if(show) {
-        $("#maskview").show();
-        $("#popup_loadscripts").show();
-        
-        if(typeof h5gg!='undefined') refreshLocalSrcipts();
+  var folded = false;
+  document.getElementById('btnFold').onclick = function(){
+    folded = !folded;
+    var app = document.querySelector('.app');
+    var c = document.getElementById('consolePanel');
+    if (folded) {
+      c.style.display = 'none';
+      app.style.gridTemplateRows = '46px 38px minmax(0,1fr) 20px';
     } else {
-        $("#maskview").hide();
-        $("#popup_loadscripts").hide();
+      c.style.display = '';
+      app.style.gridTemplateRows = '';
     }
-}
+    this.textContent = folded ? 'Show' : 'Hide';
+  };
 
-function onClickLoadScript(url, type)
-{
-    if(!url) return;
-    
-    if(/^\w+\:/.test(url)==false) url = "file://"+url;
-    
-    try{
-        url = new URL(url);
-        url.searchParams.append("_", Math.random());
-    }catch(e){
-        alert("invliad URL!");
-        return;
-    }
-    
-    $("#popup_progress").show();
-    $("#maskview_script").show();
-    
-    if(type=='h5' || (!type&&!/\.js$/.test(url.pathname))) {
-        window.location = url.href;
-        return;
-    }
-    
-    var script = document.createElement("script");
+  /* ---------------- editor ---------------- */
+  function lineCount(){ return code.value.split('\n').length; }
 
-    script.type = "text/javascript";
-    
-    script.onload = function () {
-      alert("JS Run Complete!");
-        $("#popup_progress").hide();
-        $("#maskview_script").hide();
+  function syncGutter(){
+    var n = lineCount(), html = '', i;
+    for (i = 1; i <= n; i++) html += i + '\n';
+    gutterInner.textContent = html;
+    gutterInner.style.transform = 'translateY(' + (-code.scrollTop) + 'px)';
+  }
+
+  function syncStatus(){
+    var upto = code.value.slice(0, code.selectionStart);
+    var line = upto.split('\n').length;
+    var col = upto.length - upto.lastIndexOf('\n');
+    stPos.textContent = 'Ln ' + line + ', Col ' + col;
+    stLen.textContent = code.value.length + ' chars';
+    syncGutter();
+  }
+
+  function insertText(txt){
+    var s = code.selectionStart, e = code.selectionEnd, v = code.value;
+    if (typeof code.setRangeText === 'function') {
+      code.setRangeText(txt, s, e, 'end');
+    } else {
+      code.value = v.slice(0, s) + txt + v.slice(e);
+      code.selectionStart = code.selectionEnd = s + txt.length;
+    }
+    syncStatus();
+    code.focus();
+  }
+
+  code.addEventListener('scroll', function(){
+    gutterInner.style.transform = 'translateY(' + (-code.scrollTop) + 'px)';
+  });
+  code.addEventListener('input', function(){ dirty = true; syncStatus(); });
+  code.addEventListener('click', syncStatus);
+  code.addEventListener('keyup', syncStatus);
+  code.addEventListener('keydown', function(e){
+    if (e.keyCode === 9) {
+      e.preventDefault();
+      insertText('  ');
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.keyCode === 13) {
+      e.preventDefault();
+      run();
+      return;
+    }
+  });
+
+  /* ---------------- Run ---------------- */
+  function run(){
+    var src = code.value;
+    if (!src || !src.replace(/\s+/g,'').length) { log('Empty code', 'err'); toast('Empty code','err'); return; }
+    if (typeof h5gg === 'undefined') { log('Engine not injected (h5gg unavailable)', 'err'); toast('Engine not ready','err'); return; }
+
+    log(lang === 'lua' ? '▶ Running Lua script' : '▶ Running JS script', 'cmd');
+    var t0 = Date.now();
+    try {
+      if (lang === 'lua') {
+        var ok = h5gg.doLuaString(src);
+        var err = '';
+        try { err = h5gg.luaLastError() || ''; } catch (e2) { err = ''; }
+        if (ok) {
+          if (err.length) log(err, 'warn');
+          log('Done · ' + (Date.now() - t0) + ' ms', 'ok');
+          toast('Executed', 'ok');
+        } else {
+          log(err.length ? err : 'Execution failed (no message)', 'err');
+          toast('Failed', 'err');
+        }
+      } else {
+        var r = eval(src);
+        if (typeof r !== 'undefined') log('Return: ' + (typeof r === 'object' ? JSON.stringify(r) : String(r)), 'ok');
+        log('Done · ' + (Date.now() - t0) + ' ms', 'ok');
+        toast('Executed', 'ok');
+      }
+    } catch (ex) {
+      log('Exception: ' + (ex && ex.message ? ex.message : ex), 'err');
+      toast('Exception', 'err');
+    }
+  }
+  document.getElementById('btnRun').onclick = run;
+
+  /* ---------------- Language switch ---------------- */
+  var seg = document.getElementById('langSeg');
+  Array.prototype.forEach.call(seg.querySelectorAll('span'), function(el){
+    el.onclick = function(){
+      Array.prototype.forEach.call(seg.querySelectorAll('span'), function(x){ x.className = ''; });
+      el.className = 'on';
+      lang = el.getAttribute('data-lang');
+      currentName = currentName.replace(/\.(lua|js)$/i, lang === 'lua' ? '.lua' : '.js');
+      log('Switched to ' + (lang === 'lua' ? 'Lua (gg.* engine)' : 'JavaScript (h5gg.*)') + ' mode', 'sys');
+      if (!code.value.replace(/\s+/g,'').length) loadTemplate(lang === 'lua' ? 0 : 1);
+      syncStatus();
     };
-    
-    script.onerror = function () {
-        alert("Load Error!\nURL Invalid or Network Exception!");
-        $("#popup_progress").hide();
-        $("#maskview_script").hide();
-    };
+  });
 
-    script.src = url.href;
-    document.body.appendChild(script);
-}
-
-
-//弹出搜索或修改窗口
-function showPopView(name, action, type, value)
-{
-    $("#maskview").show();
-    $("#popup_search_edit").show();
-    $("#popup_search_edit").find("B#titleBar").html(name);
-    $("#popup_search_edit").find("button#action").html(name);
-    
-    if(type) {
-        $("table#datatype td").each(function(){
-            if($(this).text()==type)
-                $(this).addClass("selected");
-            else
-                $(this).removeClass("selected");
+  /* ---------------- Files ---------------- */
+  function fileName(p){
+    var a = String(p || '').split('/');
+    return a[a.length - 1];
+  }
+  function refreshFiles(){
+    var list = [];
+    try { list = h5gg.listScriptFiles() || []; } catch (e) { list = []; }
+    var box = document.getElementById('fileList');
+    box.innerHTML = '';
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">No scripts in Documents yet<br>Press Save to create your first .lua file</div>';
+      return;
+    }
+    list.forEach(function(f){
+      var d = document.createElement('div');
+      d.className = 'fitem';
+      var kb = Math.max(1, Math.round((f.size || 0) / 1024));
+      d.innerHTML = '<div style="min-width:0"><div class="n">' + esc(f.name) + '</div>' +
+                    '<div class="m">' + kb + ' KB</div></div>' +
+                    '<span class="badge">' + esc(String(f.name).split('.').pop().toUpperCase()) + '</span>';
+      d.onclick = function(){
+        var txt = '';
+        try { txt = h5gg.readTextFile(f.path) || ''; } catch (e) { txt = ''; }
+        code.value = txt;
+        currentName = f.name;
+        lang = /\.js$/i.test(f.name) ? 'js' : 'lua';
+        Array.prototype.forEach.call(seg.querySelectorAll('span'), function(x){
+          x.className = x.getAttribute('data-lang') === lang ? 'on' : '';
         });
-    }
-    
-    if(value) {
-        $("input#datavalue").val(value);
-    }
-    
-    $("input#datavalue").focus();
-    
-    $("#popup_search_edit").find("button#action").unbind("click").click(function(){
-        var type = $("table#datatype td.selected").text();
-        var value = $("input#datavalue").val();
-        
-        $("#popup_search_edit").hide();
-        $("#popup_progress").show();
-        
-        setTimeout(function() {
-            
-            action(type, value);
-            
-            $("#popup_progress").hide();
-            $("#maskview").hide();
-        }, 200);
-        
+        syncStatus();
+        closeAll();
+        log('Loaded ' + f.name, 'sys');
+        toast('Loaded ' + f.name, 'ok');
+      };
+      box.appendChild(d);
     });
-    
-    $("#popup_search_edit").find("button#cancel").unbind("click").click(function(){
-        $("#maskview").hide();
-        $("#popup_search_edit").hide();
+  }
+
+  document.getElementById('btnSave').onclick = function(){
+    var def = currentName || 'script.lua';
+    var name = window.prompt('Save to Documents, file name:', def);
+    if (!name) return;
+    if (!/\.(lua|js)$/i.test(name)) name += (lang === 'lua' ? '.lua' : '.js');
+    var ok = false;
+    try { ok = h5gg.writeTextFile(name, code.value); } catch (e) { ok = false; }
+    if (ok) {
+      currentName = name; dirty = false;
+      log('Saved ' + name + ' (' + code.value.length + ' bytes)', 'ok');
+      toast('Saved ' + name, 'ok');
+      refreshFiles();
+    } else {
+      log('Save failed: ' + name, 'err');
+      toast('Save failed', 'err');
+    }
+  };
+
+  document.getElementById('btnNew').onclick = function(){
+    if (dirty && code.value.length) {
+      if (!window.confirm('Discard unsaved changes?')) return;
+    }
+    code.value = '';
+    currentName = lang === 'lua' ? 'untitled.lua' : 'untitled.js';
+    dirty = false;
+    syncStatus();
+    log('New empty script', 'sys');
+  };
+
+  /* ---------------- Templates ---------------- */
+  var templates = [
+    { name: 'Search → rewrite', tag: 'LUA', desc: 'Search I32 and write all',
+      body: [
+        '-- find 9999 and change to 99999',
+        'gg.clearResults()',
+        'gg.searchNumber("9999", gg.TYPE_DWORD)',
+        'local n = gg.getResultsCount()',
+        'print("hits: " .. n)',
+        'gg.getResults(50)',
+        'gg.editAll("99999", gg.TYPE_DWORD)',
+        'print("write done")'
+      ].join('\n') },
+    { name: 'Range search', tag: 'LUA', desc: 'Float range 1.0~2.0',
+      body: [
+        'gg.clearResults()',
+        'gg.searchNumber("1.0~2.0", gg.TYPE_FLOAT)',
+        'local r = gg.getResults(20)',
+        'for i = 1, #r do',
+        '  print(string.format("0x%X = %s", r[i].address, tostring(r[i].value)))',
+        'end'
+      ].join('\n') },
+    { name: 'Refine / nearby', tag: 'LUA', desc: 'Narrow down current results',
+      body: [
+        'gg.searchNumber("100", gg.TYPE_DWORD)',
+        'gg.searchNumber("120", gg.TYPE_DWORD)   -- refine',
+        'gg.searchNumber("120", gg.TYPE_DWORD, false, gg.SIGN_EQUAL, 0, 0x100) -- nearby',
+        'print("remaining " .. gg.getResultsCount())'
+      ].join('\n') },
+    { name: 'JS: batch write', tag: 'JS', desc: 'getResults + setValues',
+      body: [
+        'h5gg.clearResults();',
+        'h5gg.searchNumber("100", "I32", "", "");',
+        'var list = h5gg.getResults(200, 0);',
+        'var payload = list.map(function(r){',
+        '  return { address: r.address, type: r.type, value: "250" };',
+        '});',
+        'var ok = h5gg.setValues(payload);',
+        'console.log("wrote " + ok + " / " + payload.length);'
+      ].join('\n') },
+    { name: 'JS: read memory', tag: 'JS', desc: 'hexDump / readRows',
+      body: [
+        'var dump = h5gg.hexDump("0x100000000", 128);',
+        'console.log(dump);',
+        'var vals = h5gg.readRows(["0x100000000","0x100000004"], "I32");',
+        'console.log(JSON.stringify(vals));'
+      ].join('\n') },
+    { name: 'Host Lua: event', tag: 'LUA', desc: 'Init the bridge first',
+      body: [
+        'local e = game:eventBarn():AddEventByMetaName("AvatarChargeEnergy")',
+        'e:addAmount(1.0)',
+        'e:duration(1.0)',
+        'e:chargeBreath(true)',
+        'e:Start(0)'
+      ].join('\n') }
+  ];
+
+  function loadTemplate(i){
+    var t = templates[i];
+    if (!t) return;
+    code.value = t.body;
+    lang = t.tag === 'JS' ? 'js' : 'lua';
+    Array.prototype.forEach.call(seg.querySelectorAll('span'), function(x){
+      x.className = x.getAttribute('data-lang') === lang ? 'on' : '';
     });
-    
-    $("table#datatype td").unbind("click").click(function(){
-        $("table#datatype td").removeClass("selected");
-        $(this).addClass("selected");
-        $("input#datavalue").focus();
-    });
-}
+    syncStatus();
+    toast('Template: ' + t.name, 'ok');
+  }
 
-function onClickClearResults()
-{
-    $("input#datavalue").val("");
-    $("#results_count").hide();
-    $("table#resultList tr").remove();
-    $("table#resultList").attr("currentCount", 0);
-    if(typeof h5gg!='undefined') h5gg.clearResults();
-}
+  var tplBox = document.getElementById('tplList');
+  templates.forEach(function(t, i){
+    var d = document.createElement('div');
+    d.className = 'it';
+    d.innerHTML = '<div><div class="a">' + esc(t.name) + '</div><div class="b">' + esc(t.desc) + '</div></div>' +
+                  '<span class="badge" style="font-size:8px;color:#22d3ee;border:1px solid rgba(34,211,238,.35);' +
+                  'background:rgba(34,211,238,.08);border-radius:5px;padding:2px 6px">' + t.tag + '</span>';
+    d.onclick = function(){ loadTemplate(i); closeAll(); };
+    tplBox.appendChild(d);
+  });
 
-function loadResults(from, count)
-{
-    var maxCount = count;
-    var skipCount = from;
-    
-    var results = h5gg.getResults(maxCount, skipCount);
-    
-    //alert("count"+count+":"+results.length+":"+results[0].address);
-    
-    for(var i=0; i<results.length; i++)
-    {
-        if(results[i].type=='F32' || results[i].type=='F64')
-            results[i].value = '('+results[i].value+')';
-        var row = '<tr address="'+results[i].address+'" datatype="'+results[i].type+'" datavalue="'+results[i].value+'"><td>'+(from+i+1)+'. '+results[i].address+'<br/><font>'+results[i].value+'</font></td></tr>';
-        
-        $("table#resultList tbody").append(row);
-    }
-}
+  /* ---------------- API reference ---------------- */
+  var apis = [
+    { sig: 'h5gg.searchNumber(value, type, from, to)', desc: 'Numeric search; type: I8/U8/I16/U16/I32/U32/I64/U64/F32/F64' },
+    { sig: 'h5gg.searchString(text, enc, case, from, to)', desc: 'String search, enc = UTF8 / UTF16' },
+    { sig: 'h5gg.searchGroup("1;2;3", type, from, to)', desc: 'Group search: several values stored together' },
+    { sig: 'h5gg.searchNearby(value, type, "0x100")', desc: 'Nearby search: filter around current results' },
+    { sig: 'h5gg.getResults(max, skip)', desc: 'Fetch results [{address,value,type}]' },
+    { sig: 'h5gg.getResultsCount()', desc: 'Number of current results' },
+    { sig: 'h5gg.setValue(addr, value, type)', desc: 'Write a single address' },
+    { sig: 'h5gg.setValues([{address,type,value}])', desc: 'Batch write, returns success count' },
+    { sig: 'h5gg.readRows([addr...], type)', desc: 'Batch read (STR supported)' },
+    { sig: 'h5gg.hexDump(addr, len)', desc: 'Hex + ASCII view' },
+    { sig: 'h5gg.getValue(addr, type)', desc: 'Read a single value' },
+    { sig: 'h5gg.editAll(value, type)', desc: 'Write the same value to all results' },
+    { sig: 'h5gg.clearResults()', desc: 'Clear result set (start over)' },
+    { sig: 'h5gg.setTargetProc(pid)', desc: 'Switch target process' },
+    { sig: 'h5gg.doLuaString(code)', desc: 'Run code in embedded Lua engine' },
+    { sig: 'h5gg.setFloatTolerance("0.01")', desc: 'Float tolerance' },
+    { sig: 'h5gg.listScriptFiles()', desc: 'List scripts in Documents' },
+    { sig: 'h5gg.readTextFile(name) / writeTextFile(name, text)', desc: 'Read / write script files' }
+  ];
+  var apiBox = document.getElementById('apiList');
+  apis.forEach(function(a){
+    var d = document.createElement('div');
+    d.className = 'api';
+    var sig = esc(a.sig).replace(/(h5gg\.[A-Za-z]+)/g, '<b>$1</b>');
+    d.innerHTML = '<div class="sig">' + sig + '</div><div class="desc">' + esc(a.desc) + '</div>';
+    d.onclick = function(){
+      var head = a.sig.split('(')[0];
+      insertText(head + '(');
+      closeAll();
+      toast('Inserted ' + head, 'ok');
+    };
+    apiBox.appendChild(d);
+  });
 
-function onClickRefreshResults(clean)
-{
-   $("table#resultList tr").remove();
-   
-   if(clean) {
-       $("#listdiv").get(0).scroll(0,0);
-       $("table#resultList").attr("currentCount", 0);
-   }
+  /* ---------------- Drawer ---------------- */
+  function closeAll(){
+    document.getElementById('drawer').className = 'drawer';
+    document.getElementById('help').className = 'drawer right';
+    document.getElementById('sheet').className = 'sheet';
+    document.getElementById('scrim').className = 'scrim';
+  }
+  function openDrawer(id){
+    closeAll();
+    document.getElementById(id).className = (id === 'help' ? 'drawer right' : 'drawer') + ' on';
+    document.getElementById('scrim').className = 'scrim on';
+    if (id === 'drawer') refreshFiles();
+  }
+  document.getElementById('btnFiles').onclick = function(){ openDrawer('drawer'); };
+  document.getElementById('btnHelp').onclick = function(){ openDrawer('help'); };
+  document.getElementById('btnTpl').onclick = function(){
+    var s = document.getElementById('sheet');
+    if (s.className.indexOf('on') >= 0) { closeAll(); return; }
+    closeAll();
+    s.className = 'sheet on';
+    document.getElementById('scrim').className = 'scrim on';
+  };
+  document.getElementById('scrim').onclick = closeAll;
+  Array.prototype.forEach.call(document.querySelectorAll('[data-close]'), function(el){
+    el.onclick = closeAll;
+  });
 
-    var count = h5gg.getResultsCount();
-    $("#results_count").text("Results Count: "+count);
-    $("#results_count").show();
-    
-    var currentCount = Number($("table#resultList").attr("currentCount"));
-    if(isNaN(currentCount) || currentCount==0) {
-        currentCount = 100;
-        $("table#resultList").attr("currentCount", 100);
-    }
-    
-    loadResults(0, currentCount);
-}
-
-function loadMoreResults() {
-    console.log("load more data!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"+Math.random());
-    
-    //当前显示数量
-    var currentCount = Number($("table#resultList").attr("currentCount"));
-    
-    //每次增加显示100条
-    $("table#resultList").attr("currentCount", currentCount+100);
-    
-    loadResults(currentCount, 100);
-}
-
-function showMoreResults(div)
-{
-    var lh = div.scrollHeight - div.scrollTop;
-    console.log(div.clientHeight+","+div.offsetHeight +" : " +div.scrollTop+","+div.scrollHeight + " : " + lh);
-    
-    if(lh <= div.clientHeight) {
-        console.log("trigger bottom!!!!!!!!!!!!!!!!!!!!!!!!!!!");
-        loadMoreResults();
-    }
-}
-
-function onClickEditAll()
-{
-    /*
-    if($("table#resultList tr").length==0) {
-        alert("没有可修改的数据");
+  /* ---------------- Status bar ---------------- */
+  function poll(){
+    try {
+      if (typeof h5gg === 'undefined' || !h5gg) {
+        engineState.textContent = 'Engine not injected';
+        stateDot.style.background = 'var(--err)';
         return;
-    }*/
-    
-    showPopView("EditAll", function(type, value){
+      }
+      var n = h5gg.getResultsCount();
+      chipRes.innerHTML = 'Results <b>' + n + '</b>';
+      engineState.textContent = 'v' + (window.h5gg_internel_version || '10') + ' · online';
+      stateDot.style.background = 'var(--ok)';
+    } catch (e) {
+      engineState.textContent = 'Status unavailable';
+    }
+  }
+  setInterval(poll, 1800);
 
-        var count = h5gg.editAll(value, h5ggType(type));
-        
-        onClickRefreshResults();
-        
-        alert("Success to modify count: "+count);
-    });
-}
+  // print output from embedded Lua
+  setInterval(function(){
+    try {
+      if (typeof h5gg === 'undefined' || !h5gg || !h5gg.pollLuaOutput) return;
+      var lines = h5gg.pollLuaOutput() || [];
+      for (var i = 0; i < lines.length; i++) log(lines[i], 'out');
+    } catch (e) {}
+  }, 700);
 
-function onClickSearchNumber()
-{
-    showPopView("Search Number", function(type, value) {
-        
-        h5gg.setFloatTolerance($("#float_tolerance").val());
-        
-        var memoryFrom = $("input#range_min").val();
-        var memoryTo = $("input#range_max").val();
-        h5gg.searchNumber(value, h5ggType(type), memoryFrom, memoryTo);
-        
-        onClickRefreshResults(true);
-    });
-}
+  /* ---------------- Init ---------------- */
+  log('H5GG Studio ready · pick Lua or JS, then press Run', 'sys');
+  log('Tip: long-press any address (Search / Memory / Favorites) → reverse pointer scan', 'sys');
+  code.value = templates[0].body;
+  syncStatus();
+  refreshFiles();
+  poll();
 
-function onClickSearchNearby()
-{
-    /*
-    if($("table#resultList tr").length==0) {
-        alert("没有可继续搜索的数据");
-        return;
-    }*/
-    
-    showPopView("Nearby Search", function(type, value){
-        
-        h5gg.setFloatTolerance($("#float_tolerance").val());
-        
-        var nearbyRange = $("input#nearby_range").val();
-        h5gg.searchNearby(value, h5ggType(type), nearbyRange);
-        
-        onClickRefreshResults(true);
-    });
-}
-    
-function onClickMakeTweak()
-{
-    alert("Make your custom dylib\n\nStep 1: Select a picture file for float button");
-    h5gg.pickScriptFile(function(icon){
-        
-        alert("Step 2: Select a html file that needs to load automatically");
-        
-        h5gg.pickScriptFile(function(html) {
-            
-            alert(h5gg.makeTweak(icon, html));
-            
-        }, ["public.html"]);
-        
-    }, ["public.image"]);
-}
-
+  window.H5GGStudio = {
+    log: function(msg, kind){ log(msg, kind || 'out'); },
+    run: run,
+    setStatus: function(t){ engineState.textContent = t; }
+  };
+})();
 </script>
-
-</head>
-<body bgcolor="#E8E8E8" style="margin:0;">
-<!--标题栏-->
-<div id="titleBar" style="background-color:#D1D1D1; padding:5px; margin:0px; height:12px">
-&nbsp;<font style="color:green">H5</font> <font style="color:red">GG</font>&nbsp;v<span id="version"></span>
-<span id="crossproc" style="display:none">
-<font style="color:blue">&nbsp;CrossProc&nbsp;</font><font id="procname">procname</font>
-</span>
-    
-<div id="closeMenu" style="float:right; font-size:16px; line-height:14px; font-family: Arial, sans-serif;" onclick="setWindowVisible(false)">&nbsp;X&nbsp;</div>
-</div>
-<!--用一个表格来布局左右两栏-->
-<table id="bodyView" width="100%" style="table-layout:fixed;height: calc(100% - 22px) ;">
-<tr>
-<td style="vertical-align:top;width:135px;border-right:solid 2px #D1D1D1;">
-<div>
-MemStart:<input id="range_min" style="width:76px;padding-left:0" value="0x00000000" />
-<br/>
-MemEnd:<input id="range_max" style="width:80px;padding-left:0"  value="0x200000000" />
-<br/>
-<label><input type=radio name="numtype" value="signed" checked />Signed</label>
-<label><input type=radio name="numtype" value="unsigned" />UnSigned</label>
-<br/>
-<button onclick="onClickSearchNumber()">Search</button>
-<button onclick="onClickSearchNearby()">NearbySearch</button>
-<br/>
-<button onclick="onClickClearResults()">Clear</button>
-<button onclick="onClickEditAll()">EditAll</button>
-<button onclick="onClickRefreshResults()">Refresh</button>
-<br/>
-<button onclick="onShowLoadScript(true)">&nbsp;Scripts&nbsp;</button>
-<button onclick="onClickMakeTweak()">&nbsp;MakeTweak&nbsp;</button>
-<br/>
-NearbyRange:<input id="nearby_range" style="width:55px"  value="0x100"/>
-<br/>
-FloatTolerance:<input id="float_tolerance" style="width:50px" value="0.0"/>
-<br/>
-<p id="results_count" style="display:none">Results Count:<span>0</span></p>
-</div>
-</td>
-<td style="vertical-align:top;">
-<div id="listdiv" class="scrollbar" ontouchend="showMoreResults(this);">
-<table id="resultList" style="width:100%;cursor:hand;">
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>1.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>2.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>3.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>4.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>5.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>6.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>7.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>8.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>9.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>10.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>11.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>12.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>13.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>14.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>15.0x102345678<br/><font>112233</td></tr>
-<tr address="0x012345678" datatype="F64" datavalue="123"><td>16.0x102345678<br/><font>0.112233112233112233112233112233112233</td></tr>
-</table>
-</div>
-
-</td>
-</tr>
-</table>
-
-<!--全局灰色遮罩层(弹出搜索框的时候用)-->
-<div id="maskview" class="maskview"></div>
-
-<!--全屏居中布局层-->
-<div class="popup_container">
-    
-<div id="popup_search_edit">
-<B id="titleBar">Search Number</B>
-<br/><br/>
-<center>
-<table id="datatype" class="datatype">
-<tr>
-<td>F32</td><td>F64</td><td>I8</td><td>I16</td><td class="selected">I32</td><td>I64</td>
-</tr>
-</table>
-</center>
-<br/>
-<input type="text" id="datavalue" style="width:100%; border:none" placeholder="Number" />
-<hr/>
-<button id="cancel">Cancel</button>
-&nbsp;&nbsp;&nbsp;
-<button id="action">Search</button>
-</div>
-
-
-<!--居中的加载脚本窗口,默认隐藏-->
-<div id="popup_loadscripts" class="popup_view3">
-<center>
-<div class="menubox current" menu="localjs" onclick="refreshLocalSrcipts()">Local ⟳</div>
-<div class="menubox" menu="netjs">Network</div>
-<div style="float:right; font-size:16px; font-family: Arial, sans-serif;" onclick="onShowLoadScript(false)">&nbsp;X&nbsp;</div>
-</center>
-<hr/>
-<div id="localjs" class="menuview current scrollbar" style="height:190px">
-<table id="localjslist" style="width:100%;" border="1" cellspacing=0 cellpadding=0>
-<tr><td style="border-right-style:none; color:blue">选择其他位置</td><td style="border-left-style:none;width:45px"><button>浏览</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-<tr><td style="border-right-style:none;">测试脚本1.js</td><td style="border-left-style:none;width:45px"><button>加载</button></td></tr>
-</table>
-</div>
-<div id="netjs" class="menuview">
-<br/><br/>
-<input id="netjsurl" style="width:100%" placeholder="URL start with http/https" />
-<br/><br/><br/>
-<hr/>
-<button onclick="onClickLoadScript($('#netjsurl').val(), 'js')">Load JS</button>
-<button onclick="onClickLoadScript($('#netjsurl').val(), 'h5');">Load HTML</button>
-</div>
-
-<!--运行脚本灰色遮罩层(执行脚本时用)-->
-<div id="maskview_script" class="maskview"></div>
-
-</div>
-
-<!--居中的提示框, 默认隐藏-->
-<div id="popup_progress">
-<center>
-    Running...
-</center>
-</div>
-
-<div id="popup_proclist">
-<center>
-Select Target
-<hr/>
-<div id="proctable" class="scrollbar" style="min-height:50px; max-height:170px">
-<button>Process1</button>
-<button>Process2</button>
-<button>Process3</button>
-<button>Process4</button>
-<button>Process5</button>
-<button>Process6</button>
-<button>Process7</button>
-<button>Process8</button>
-</div>
-</center>
-</div>
-
-
-<!--全屏居中布局层结束-->
-</div>
-
 </body>
 </html>
-

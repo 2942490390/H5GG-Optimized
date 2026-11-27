@@ -1,17 +1,15 @@
 //
-//  H5GGNativeUI.h  —— v9 紧凑自适应工作台
+//  H5GGNativeUI.h  —— v10 原生工作台
 //
-//  设计要点（针对上一版实测问题的重构）：
-//   1) 按钮尺寸 26~30pt、间距 5~7pt，信息密度大幅提升；
-//   2) 竖屏：底部「浮动胶囊」液态玻璃 Tab；横屏：左侧「竖向玻璃导轨」，
-//      彻底解决横屏底部占高、遮挡内容的问题；
-//   3) 液态玻璃 = 真实 UIVisualEffectView 模糊 + 顶部高光渐变 + 高光描边 +
-//      外阴影 + 选中胶囊；iOS 26+ 运行时启用 UIGlassEffect；
-//   4) 页面内容延伸到 Tab 之下，模糊才有内容可折射（旧版背景不透明导致"假玻璃"）；
-//   5) 搜索页补齐 I8/U8/I16/U16/I32/U32/I64/U64/F32/F64/STR 全类型，
-//      支持 新搜索 / 改善搜索 / 邻近搜索 / 联合搜索 / 清空 / 写入；
-//   6) 搜索上下限、浮点误差集中到设置页（持久化），搜索页留空即用全局值；
-//   7) 所有弹窗走 H5GGAlert（主线程安全、非阻塞），杜绝后台线程改 UI 崩溃。
+//  相比 v9 的变化：
+//   1) 新增「内存」Tab（类型 × 步进 × 分页 × Hex），新增「收藏地址」子页（搜索页内切换）；
+//   2) 搜索结果支持 勾选 / 全选 / 反选 / 批量写入 / 批量收藏；
+//   3) 所有地址行（搜索 / 收藏 / 内存）长按 → 转到内存 / 收藏 / 指针链 / 写入 / 复制；
+//   4) 新增指针链反向搜索面板（深度 1~4、偏移 0x100~0x4000、逐层进度、基址+模块偏移）；
+//   5) 液态玻璃重做：极光背景 + ultraThin 模糊 + 彩色 tint + 镜面高光 + 内描边；
+//   6) 桥接页每个按钮都有结果反馈与日志，不再"点了没反应"；
+//   7) 控制台修复：自定义布局（旧版用 CGRectZero 初始化，子视图全是负尺寸 → 白屏）；
+//   8) 紧凑尺寸：按钮 24~30pt，横屏左导轨，竖屏底部胶囊，内容延伸到 Tab 之下。
 //
 
 #ifndef H5GG_NativeUI_h
@@ -22,12 +20,6 @@
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
-#pragma GCC diagnostic ignored "-Wnullability-completeness"
-#pragma GCC diagnostic ignored "-Wobjc-protocol-method-implementation"
-#pragma GCC diagnostic ignored "-Wundeclared-selector"
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#pragma GCC diagnostic ignored "-Wunsupported-availability-guard"
-
 extern h5ggEngine* h5gg;
 extern UIWindow* floatWindow;
 extern FloatMenu* floatH5;
@@ -37,219 +29,13 @@ void showFloatWindow(bool show);
 
 @class H5GGTabBarController;
 
-// 根控制器对外能力（供各页调用，避免前向声明导致的"receiver type forward declaration"）
 @protocol H5GGTabSwitching <NSObject>
 - (void)switchToTab:(NSNumber*)idx;
 - (void)refreshAll;
 @end
 
-@interface H5GGNativeToast : UIView
-+ (void)show:(NSString*)text;
-@end
-
 // ===========================================================================
-// 1. 主题
-// ===========================================================================
-typedef NS_ENUM(NSInteger, H5GGThemeStyle) {
-    H5GGThemeStyleDark = 0,
-    H5GGThemeStyleLight = 1,
-    H5GGThemeStyleSystem = 2,
-};
-
-@interface H5GGTheme : NSObject
-+ (H5GGThemeStyle)style;
-+ (void)setStyle:(H5GGThemeStyle)style;
-+ (BOOL)isDark;
-+ (UIColor*)bg;
-+ (UIColor*)card;
-+ (UIColor*)card2;
-+ (UIColor*)accent;
-+ (UIColor*)accent2;
-+ (UIColor*)danger;
-+ (UIColor*)ok;
-+ (UIColor*)text;
-+ (UIColor*)text2;
-+ (UIColor*)separator;
-+ (UIFont*)font:(CGFloat)size bold:(BOOL)bold;
-@end
-
-static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
-
-@implementation H5GGTheme
-+ (H5GGThemeStyle)style { return gH5GGThemeStyle; }
-+ (void)setStyle:(H5GGThemeStyle)style { gH5GGThemeStyle = style; }
-+ (BOOL)isDark {
-    if (gH5GGThemeStyle == H5GGThemeStyleSystem) {
-        if (@available(iOS 13.0, *))
-            return UITraitCollection.currentTraitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        return YES;
-    }
-    return gH5GGThemeStyle == H5GGThemeStyleDark;
-}
-+ (UIColor*)bg      { return [self isDark] ? [UIColor colorWithRed:0.055 green:0.065 blue:0.095 alpha:0.90]
-                                            : [UIColor colorWithWhite:0.96 alpha:0.92]; }
-+ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.115 green:0.130 blue:0.175 alpha:0.92]
-                                            : [UIColor colorWithWhite:1.0 alpha:0.92]; }
-+ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.165 green:0.185 blue:0.240 alpha:0.92]
-                                            : [UIColor colorWithWhite:0.92 alpha:0.95]; }
-+ (UIColor*)accent  { return [UIColor colorWithRed:0.48 green:0.36 blue:0.96 alpha:1.0]; }
-+ (UIColor*)accent2 { return [UIColor colorWithRed:0.13 green:0.83 blue:0.93 alpha:1.0]; }
-+ (UIColor*)danger  { return [UIColor colorWithRed:1.0 green:0.32 blue:0.36 alpha:1.0]; }
-+ (UIColor*)ok      { return [UIColor colorWithRed:0.20 green:0.83 blue:0.44 alpha:1.0]; }
-+ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:0.95 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.10 alpha:1.0]; }
-+ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithWhite:0.60 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.40 alpha:1.0]; }
-+ (UIColor*)separator { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.08]
-                                             : [UIColor colorWithWhite:0.0 alpha:0.08]; }
-+ (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
-    return bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
-}
-@end
-
-// ===========================================================================
-// 2. 液态玻璃工厂
-// ===========================================================================
-static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
-{
-    UIVisualEffect* effect = nil;
-    Class glassClass = NSClassFromString(@"UIGlassEffect");     // iOS 26+
-    if (glassClass) {
-        @try {
-            id g = [[glassClass alloc] init];
-            SEL setInter = NSSelectorFromString(@"setInteractive:");
-            if (interactive && [g respondsToSelector:setInter]) {
-                NSMethodSignature* sig = [glassClass instanceMethodSignatureForSelector:setInter];
-                if (sig) {
-                    NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
-                    [inv setTarget:g]; [inv setSelector:setInter];
-                    BOOL yes = YES; [inv setArgument:&yes atIndex:2]; [inv invoke];
-                }
-            }
-            SEL setTint = NSSelectorFromString(@"setTintColor:");
-            if ([g respondsToSelector:setTint]) {
-                NSMethodSignature* sig = [glassClass instanceMethodSignatureForSelector:setTint];
-                if (sig) {
-                    UIColor* tint = [[H5GGTheme accent] colorWithAlphaComponent:0.16];
-                    NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
-                    [inv setTarget:g]; [inv setSelector:setTint];
-                    [inv setArgument:&tint atIndex:2]; [inv invoke];
-                }
-            }
-            effect = (UIVisualEffect*)g;
-        } @catch (NSException* e) { effect = nil; }
-    }
-    if (!effect) {
-        if (@available(iOS 13.0, *))
-            effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
-        else
-            effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
-    }
-    return effect;
-}
-
-// 玻璃容器：返回带阴影的外壳，contentView 上叠高光
-static UIView* H5GGMakeGlassContainer(BOOL interactive, CGFloat corner, UIVisualEffectView** outGlass)
-{
-    UIView* shell = [[UIView alloc] init];
-    shell.backgroundColor = [UIColor clearColor];
-    shell.layer.shadowColor = [UIColor blackColor].CGColor;
-    shell.layer.shadowOpacity = 0.38;
-    shell.layer.shadowRadius = 16;
-    shell.layer.shadowOffset = CGSizeMake(0, 6);
-
-    UIVisualEffectView* glass = [[UIVisualEffectView alloc] initWithEffect:H5GGMakeGlassEffect(interactive)];
-    glass.frame = shell.bounds;
-    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    glass.layer.cornerRadius = corner;
-    glass.layer.masksToBounds = YES;
-    glass.layer.borderWidth = 0.7;
-    glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-    [shell addSubview:glass];
-
-    // 顶部镜面高光（液态玻璃关键）
-    CAGradientLayer* hl = [CAGradientLayer layer];
-    hl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
-                  (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-                  (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor];
-    hl.locations = @[@0.0, @0.45, @1.0];
-    hl.startPoint = CGPointMake(0.5, 0);
-    hl.endPoint = CGPointMake(0.5, 1);
-    hl.name = @"h5ggGlassHL";
-    [glass.contentView.layer addSublayer:hl];
-
-    if (outGlass) *outGlass = glass;
-    return shell;
-}
-
-// ===========================================================================
-// 3. 紧凑控件
-// ===========================================================================
-static UIColor* H5GGAdaptiveText(UIColor* bg)
-{
-    CGFloat r=0,g=0,b=0,a=0;
-    if ([bg getRed:&r green:&g blue:&b alpha:&a]) {
-        CGFloat lum = 0.299*r + 0.587*g + 0.114*b;
-        return lum > 0.62 ? [UIColor colorWithWhite:0.10 alpha:1.0] : [UIColor whiteColor];
-    }
-    return [UIColor whiteColor];
-}
-
-static UIButton* H5GGBtn(NSString* title, UIColor* bg, CGFloat h)
-{
-    UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [H5GGTheme font:12 bold:YES];
-    b.titleLabel.adjustsFontSizeToFitWidth = YES;
-    b.titleLabel.minimumScaleFactor = 0.7;
-    b.backgroundColor = bg ?: [H5GGTheme card2];
-    [b setTitleColor:H5GGAdaptiveText(b.backgroundColor) forState:UIControlStateNormal];
-    b.layer.cornerRadius = MIN(9.0, h * 0.30);
-    b.layer.masksToBounds = YES;
-    b.layer.borderWidth = 0.5;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
-    return b;
-}
-
-static UILabel* H5GGLbl(NSString* text, CGFloat size, BOOL bold, UIColor* color)
-{
-    UILabel* l = [[UILabel alloc] init];
-    l.text = text;
-    l.font = [H5GGTheme font:size bold:bold];
-    l.textColor = color ?: [H5GGTheme text];
-    l.numberOfLines = 0;
-    return l;
-}
-
-static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
-{
-    UITextField* f = [[UITextField alloc] init];
-    f.placeholder = placeholder;
-    f.borderStyle = UITextBorderStyleNone;
-    f.backgroundColor = [H5GGTheme card2];
-    f.textColor = [H5GGTheme text];
-    f.font = [H5GGTheme font:12 bold:NO];
-    f.layer.cornerRadius = MIN(8.0, h * 0.28);
-    f.layer.masksToBounds = YES;
-    f.layer.borderWidth = 0.5;
-    f.layer.borderColor = [H5GGTheme separator].CGColor;
-    f.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)];
-    f.leftViewMode = UITextFieldViewModeAlways;
-    f.rightView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)];
-    f.rightViewMode = UITextFieldViewModeAlways;
-    f.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    f.autocorrectionType = UITextAutocorrectionTypeNo;
-    f.spellCheckingType = UITextSpellCheckingTypeNo;
-    f.clearButtonMode = UITextFieldViewModeWhileEditing;
-    // placeholder 颜色
-    f.attributedPlaceholder = [[NSAttributedString alloc] initWithString:(placeholder ?: @"")
-        attributes:@{ NSForegroundColorAttributeName: [[H5GGTheme text2] colorWithAlphaComponent:0.75],
-                      NSFontAttributeName: [H5GGTheme font:12 bold:NO] }];
-    return f;
-}
-
-// ===========================================================================
-// 4. 液态玻璃 TabBar（竖屏底部胶囊 / 横屏左侧导轨）
+// 1. 液态玻璃 TabBar（竖屏底部胶囊 / 横屏左侧导轨）
 // ===========================================================================
 @interface H5GGGlassTabBar : UIView
 @property (nonatomic, assign) NSInteger selectedIndex;
@@ -259,8 +45,7 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 @property (nonatomic, strong) NSArray<NSString*>* icons;
 @property (nonatomic, strong) NSMutableArray<UIView*>* items;
 @property (nonatomic, strong) UIView* pill;
-@property (nonatomic, strong) UIVisualEffectView* glass;
-@property (nonatomic, strong) UIView* glassShell;
+@property (nonatomic, strong) H5GGGlassView* glass;
 @end
 
 @implementation H5GGGlassTabBar
@@ -271,43 +56,48 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
         self.titles = titles; self.icons = icons;
         self.backgroundColor = [UIColor clearColor];
 
-        UIVisualEffectView* gv = nil;
-        UIView* shell = H5GGMakeGlassContainer(YES, 24, &gv);
-        [self addSubview:shell];
-        self.glass = gv;
-        _glassShell = shell;
+        H5GGGlassView* glass = [[H5GGGlassView alloc] initWithFrame:self.bounds];
+        glass.cornerRadius = 22;
+        [self addSubview:glass];
+        self.glass = glass;
 
-        // 选中胶囊（在内容之下）
         self.pill = [[UIView alloc] init];
-        self.pill.backgroundColor = [[H5GGTheme accent] colorWithAlphaComponent:0.26];
-        self.pill.layer.cornerRadius = 14;
-        self.pill.layer.borderWidth = 0.6;
+        self.pill.backgroundColor = [[H5GGTheme accent] colorWithAlphaComponent:0.30];
+        self.pill.layer.cornerRadius = 13;
+        self.pill.layer.borderWidth = 0.7;
         self.pill.layer.borderColor = [[H5GGTheme accent2] colorWithAlphaComponent:0.55].CGColor;
-        [gv.contentView addSubview:self.pill];
+        self.pill.layer.shadowColor = [H5GGTheme accent].CGColor;
+        self.pill.layer.shadowOpacity = 0.55;
+        self.pill.layer.shadowRadius = 8;
+        self.pill.layer.shadowOffset = CGSizeZero;
+        [glass.effectView.contentView addSubview:self.pill];
 
         self.items = [NSMutableArray array];
-        for (NSInteger i = 0; i < titles.count; i++) {
+        for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
             UIView* item = [[UIView alloc] init];
             item.tag = i;
             UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(itemTapped:)];
             [item addGestureRecognizer:tap];
 
             UIImageView* iv = [[UIImageView alloc] init];
-            iv.tag = 10; iv.contentMode = UIViewContentModeScaleAspectFit;
-            NSString* iconName = icons[i];
-            UIImage* img = nil;
-            if (@available(iOS 13.0, *)) img = [UIImage systemImageNamed:iconName];
-            if (img) iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            iv.tag = 10;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            if (@available(iOS 13.0, *)) {
+                UIImage* img = [UIImage systemImageNamed:icons[i]];
+                iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
             [item addSubview:iv];
 
             UILabel* lab = [[UILabel alloc] init];
             lab.tag = 11; lab.text = titles[i];
-            lab.font = [H5GGTheme font:9 bold:NO];
+            lab.font = [H5GGTheme font:8.5 bold:NO];
             lab.textColor = [H5GGTheme text2];
             lab.textAlignment = NSTextAlignmentCenter;
+            lab.adjustsFontSizeToFitWidth = YES;
+            lab.minimumScaleFactor = 0.7;
             [item addSubview:lab];
 
-            [gv.contentView addSubview:item];
+            [glass.effectView.contentView addSubview:item];
             [self.items addObject:item];
         }
         _selectedIndex = -1;
@@ -340,9 +130,9 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
         UIImageView* iv = (UIImageView*)[item viewWithTag:10];
         UILabel* lab = (UILabel*)[item viewWithTag:11];
         BOOL sel = (i == self.selectedIndex);
-        iv.tintColor = sel ? [H5GGTheme accent2] : [H5GGTheme text2];
+        iv.tintColor = sel ? [H5GGTheme accent2] : [[H5GGTheme text2] colorWithAlphaComponent:0.9];
         lab.textColor = sel ? [H5GGTheme accent2] : [H5GGTheme text2];
-        lab.font = [H5GGTheme font:9 bold:sel];
+        lab.font = [H5GGTheme font:8.5 bold:sel];
     }
 }
 
@@ -350,122 +140,85 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    _glassShell.frame = self.bounds;
-    self.glass.frame = _glassShell.bounds;
+    self.glass.frame = self.bounds;
 
     NSInteger n = self.items.count;
     if (!n) return;
 
-    CALayer* hl = nil;
-    for (CALayer* l in self.glass.contentView.layer.sublayers) {
-        if ([l.name isEqualToString:@"h5ggGlassHL"]) { hl = l; break; }
-    }
-    if (hl) hl.frame = CGRectMake(0, 0, w, h);
-
     if (!self.vertical) {
-        // 竖屏：底部横向胶囊
         CGFloat iw = w / n;
-        CGFloat ih = h;
         for (NSInteger i = 0; i < n; i++) {
             UIView* item = self.items[i];
-            item.frame = CGRectMake(i * iw, 0, iw, ih);
+            item.frame = CGRectMake(i * iw, 0, iw, h);
             UIImageView* iv = (UIImageView*)[item viewWithTag:10];
             UILabel* lab = (UILabel*)[item viewWithTag:11];
-            iv.frame = CGRectMake((iw - 21) / 2, 6, 21, 20);
-            lab.frame = CGRectMake(1, ih - 16, iw - 2, 13);
+            iv.frame = CGRectMake((iw - 19) / 2, 5, 19, 19);
+            lab.frame = CGRectMake(0, h - 15, iw, 12);
         }
-        CGFloat pw = MAX(40.0, iw - 14);
-        self.pill.frame = CGRectMake(self.selectedIndex * iw + (iw - pw) / 2, 4, pw, h - 8);
+        CGFloat pw = MAX(34.0, iw - 12);
+        self.pill.frame = CGRectMake(self.selectedIndex * iw + (iw - pw) / 2, 3, pw, h - 6);
     } else {
-        // 横屏：左侧竖向导轨
-        CGFloat ih = MIN(48.0, (h - 8) / (CGFloat)n);
+        CGFloat ih = MIN(46.0, (h - 6) / (CGFloat)n);
         CGFloat top = (h - ih * n) / 2.0;
         for (NSInteger i = 0; i < n; i++) {
             UIView* item = self.items[i];
             item.frame = CGRectMake(0, top + i * ih, w, ih);
             UIImageView* iv = (UIImageView*)[item viewWithTag:10];
             UILabel* lab = (UILabel*)[item viewWithTag:11];
-            iv.frame = CGRectMake((w - 20) / 2, (ih - 30) / 2, 20, 20);
-            lab.frame = CGRectMake(1, (ih - 30) / 2 + 20, w - 2, 11);
+            iv.frame = CGRectMake((w - 18) / 2, (ih - 29) / 2, 18, 18);
+            lab.frame = CGRectMake(0, (ih - 29) / 2 + 18, w, 11);
         }
-        self.pill.frame = CGRectMake(4, top + self.selectedIndex * ih + 2, w - 8, ih - 4);
+        self.pill.frame = CGRectMake(3, top + self.selectedIndex * ih + 2, w - 6, ih - 4);
     }
     self.pill.layer.cornerRadius = self.pill.bounds.size.height / 2.0;
-    // 让阴影贴合玻璃外形（否则无背景色时阴影不渲染）
-    _glassShell.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_glassShell.bounds
-                                                                  cornerRadius:24].CGPath;
 }
 
 @end
 
 // ===========================================================================
-// 5. 页面基类
-// ===========================================================================
-@interface H5GGPageVC : UIViewController
-@property (nonatomic, strong) UIScrollView* scroll;
-@property (nonatomic, weak) id owner;
-- (void)buildContent;
-- (void)layoutContent;
-- (void)refresh;
-@end
-
-@implementation H5GGPageVC
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor clearColor];
-    self.scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
-    self.scroll.backgroundColor = [UIColor clearColor];
-    self.scroll.alwaysBounceVertical = YES;
-    self.scroll.showsVerticalScrollIndicator = NO;
-    if (@available(iOS 11.0, *)) self.scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-    [self.view addSubview:self.scroll];
-    [self buildContent];
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    self.scroll.frame = self.view.bounds;
-    [self layoutContent];
-}
-- (void)buildContent {}
-- (void)layoutContent {}
-- (void)refresh {}
-@end
-
-// ===========================================================================
-// 6. 主页
+// 2. 主页
 // ===========================================================================
 @interface H5GGHomeVC : H5GGPageVC
 @property (nonatomic, strong) UILabel* status;
 @property (nonatomic, strong) NSArray* quick;
+@property (nonatomic, strong) UIView* hero;
 @end
 
 @implementation H5GGHomeVC
 - (void)buildContent {
-    UILabel* title = H5GGLbl(@"H5GG Workbench", 15, YES, [H5GGTheme accent2]);
-    title.tag = 1; [self.scroll addSubview:title];
-    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@ · 优化引擎 / ggLua / 宿主桥接", @H5GG_VERSION], 10, NO, [H5GGTheme text2]);
-    ver.tag = 2; [self.scroll addSubview:ver];
+    self.hero = [[UIView alloc] init];
+    self.hero.backgroundColor = [H5GGTheme card];
+    self.hero.layer.cornerRadius = 12;
+    self.hero.layer.masksToBounds = YES;
+    self.hero.layer.borderWidth = 0.6;
+    self.hero.layer.borderColor = [[H5GGTheme accent] colorWithAlphaComponent:0.35].CGColor;
+    [self.scroll addSubview:self.hero];
 
-    UIView* card = [[UIView alloc] init];
-    card.backgroundColor = [H5GGTheme card];
-    card.layer.cornerRadius = 10; card.layer.masksToBounds = YES;
-    card.tag = 3; [self.scroll addSubview:card];
+    UILabel* title = H5GGLbl(@"H5GG Workbench", 15, YES, [H5GGTheme text]);
+    title.tag = 1; [self.hero addSubview:title];
+    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@  ·  优化引擎 / ggLua / 宿主桥接", @H5GG_VERSION],
+                           9.5, NO, [H5GGTheme text2]);
+    ver.tag = 2; [self.hero addSubview:ver];
 
-    self.status = H5GGLbl(@"就绪", 11, NO, [H5GGTheme text]);
+    self.status = H5GGMonoLbl(@"就绪", 10, NO, [H5GGTheme text]);
     self.status.numberOfLines = 0;
     self.status.tag = 4;
-    [card addSubview:self.status];
+    [self.hero addSubview:self.status];
 
-    NSArray* specs = @[@"内存搜索", @"Lua 控制台", @"宿主桥接", @"全屏切换", @"重置窗口", @"悬浮球"];
+    NSArray* specs = @[@"内存搜索", @"内存查看", @"收藏地址", @"指针链", @"Lua 控制台", @"脚本 IDE", @"全屏切换", @"重置窗口"];
     NSMutableArray* bs = [NSMutableArray array];
     for (int i = 0; i < (int)specs.count; i++) {
-        UIButton* b = H5GGBtn(specs[i], i < 3 ? [H5GGTheme card2] : [H5GGTheme card2], 30);
+        UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 32);
         b.tag = 10 + i;
         [b addTarget:self action:@selector(quickAction:) forControlEvents:UIControlEventTouchUpInside];
         [self.scroll addSubview:b];
         [bs addObject:b];
     }
     self.quick = bs;
+
+    UILabel* tip = H5GGLbl(@"提示：任意地址长按可跳转内存、收藏、反向搜索指针链。", 9, NO, [H5GGTheme text2]);
+    tip.tag = 20;
+    [self.scroll addSubview:tip];
 }
 
 - (void)quickAction:(UIButton*)b {
@@ -473,11 +226,23 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     id<H5GGTabSwitching> root = (id<H5GGTabSwitching>)self.owner;
     switch (i) {
         case 0: [root switchToTab:@1]; break;
-        case 1: [root switchToTab:@4]; break;
-        case 2: [root switchToTab:@3]; break;
-        case 3: [H5GGWindowManager applyLayoutWithScale:gWindowLayout.scalePercent fullscreen:!gWindowLayout.fullscreen]; break;
-        case 4: [H5GGWindowManager reset]; break;
-        case 5: showFloatWindow(YES); break;
+        case 1: [root switchToTab:@2]; break;
+        case 2: if (gMemNav) [gMemNav openFavoritesTab]; break;
+        case 3: {
+            // 指针链：拿第一条搜索结果做目标
+            NSArray* r = h5gg ? [h5gg getResults:1 param1:0] : @[];
+            if (r.count) {
+                if (gMemNav) [gMemNav openPointerScan:r[0][@"address"] type:r[0][@"type"]];
+            } else {
+                [H5GGNativeToast show:@"先搜索出结果，再对某条地址反向搜指针链"];
+                [root switchToTab:@1];
+            }
+            break;
+        }
+        case 4: [root switchToTab:@5]; break;
+        case 5: [root switchToTab:@3]; break;
+        case 6: [H5GGWindowManager applyLayoutWithScale:gWindowLayout.scalePercent fullscreen:!gWindowLayout.fullscreen]; break;
+        case 7: [H5GGWindowManager reset]; break;
     }
 }
 
@@ -485,44 +250,47 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     if (!h5gg) { self.status.text = @"引擎未就绪"; return; }
     long cnt = [h5gg getResultsCount];
     NSString* type = h5gg.lastSearchType.length ? h5gg.lastSearchType : @"-";
-    NSString* range = [NSString stringWithFormat:@"%@ ~ %@", h5gg.globalRangeFrom ?: @"0x0", h5gg.globalRangeTo ?: @"0x200000000"];
+    NSDictionary* cfg = [h5gg getSearchRange];
     self.status.text = [NSString stringWithFormat:
-        @"目标 PID: %d\n结果数量: %ld (类型 %@)\n全局范围: %@\n浮点误差: %.4f",
-        h5gg.targetpid, cnt, type, range, h5gg.globalFloatTolerance];
+        @"PID %d   ·   结果 %ld (%@)\n范围 %@ ~ %@   ·   浮点误差 %.4f",
+        h5gg.targetpid, cnt, type, cfg[@"from"], cfg[@"to"], h5gg.globalFloatTolerance];
 }
 
 - (void)layoutContent {
-    CGFloat w = self.view.bounds.size.width, pad = 10, y = 6;
-    UIView* t1 = [self.scroll viewWithTag:1]; t1.frame = CGRectMake(pad, y, w - 2*pad, 20); y += 22;
-    UIView* t2 = [self.scroll viewWithTag:2]; t2.frame = CGRectMake(pad, y, w - 2*pad, 14); y += 20;
+    CGFloat w = self.view.bounds.size.width, pad = 8, y = 6;
+    BOOL land = w > self.view.bounds.size.height;
+    CGFloat heroH = land ? 76 : 84;
+    self.hero.frame = CGRectMake(pad, y, w - 2*pad, heroH);
+    UIView* t1 = [self.hero viewWithTag:1];
+    t1.frame = CGRectMake(10, 8, w - 2*pad - 20, 20);
+    UIView* t2 = [self.hero viewWithTag:2];
+    t2.frame = CGRectMake(10, 28, w - 2*pad - 20, 14);
+    self.status.frame = CGRectMake(10, 46, w - 2*pad - 20, heroH - 52);
+    y += heroH + 8;
 
-    UIView* card = [self.scroll viewWithTag:3];
-    CGFloat cardH = 74;
-    card.frame = CGRectMake(pad, y, w - 2*pad, cardH); y += cardH + 8;
-    self.status.frame = CGRectMake(9, 8, w - 2*pad - 18, cardH - 16);
-
-    NSInteger cols = (w > 420) ? 3 : 3;
+    NSInteger cols = land ? 4 : 3;
     CGFloat gap = 6, bw = (w - 2*pad - gap*(cols-1)) / cols;
     for (int i = 0; i < (int)self.quick.count; i++) {
         NSInteger r = i / cols, c = i % cols;
         UIView* b = self.quick[i];
-        b.frame = CGRectMake(pad + c*(bw+gap), y + r*(30+gap), bw, 30);
+        b.frame = CGRectMake(pad + c*(bw+gap), y + r*(32+gap), bw, 32);
     }
-    y += ((self.quick.count + cols - 1)/cols) * (30+gap) + 6;
-    self.scroll.contentSize = CGSizeMake(w, y + 60);
+    y += ((self.quick.count + cols - 1)/cols) * (32+gap) + 4;
+    UIView* tip = [self.scroll viewWithTag:20];
+    tip.frame = CGRectMake(pad + 2, y, w - 2*pad - 4, 13);
+    self.scroll.contentSize = CGSizeMake(w, y + 70);
 }
 @end
 
 // ===========================================================================
-// 7. 内存搜索（紧凑 + 全类型 + 5 种搜索）
+// 3. 搜索（结果 / 收藏 双页）
 // ===========================================================================
 @interface H5GGSearchVC : H5GGPageVC <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITextField* valueField;
 @property (nonatomic, strong) UITextField* editField;
 @property (nonatomic, strong) UIScrollView* typeScroll;
-@property (nonatomic, strong) NSMutableArray<UIButton*>* typeChips;
+@property (nonatomic, strong) NSMutableArray<H5GGChip*>* typeChips;
 @property (nonatomic, strong) UILabel* countLabel;
-@property (nonatomic, strong) UILabel* rangeLabel;
 @property (nonatomic, strong) UITableView* resultTable;
 @property (nonatomic, strong) NSArray* results;
 @property (nonatomic, strong) NSArray* procs;
@@ -530,6 +298,13 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 @property (nonatomic, assign) BOOL showingProcs;
 @property (nonatomic, copy) NSString* currentType;
 @property (nonatomic, strong) NSArray* actions;
+@property (nonatomic, strong) UISegmentedControl* segment;
+@property (nonatomic, strong) NSMutableSet* selected;
+@property (nonatomic, strong) H5GGFavoritesVC* favVC;
+@property (nonatomic, strong) UIView* resultsBox;
+@property (nonatomic, strong) NSArray* toolButtons;
+@property (nonatomic, assign) BOOL showFav;
+- (void)segmentChanged;
 @end
 
 @implementation H5GGSearchVC
@@ -541,13 +316,13 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     self.typeChips = [NSMutableArray array];
     self.results = @[];
     self.procs = @[];
+    self.selected = [NSMutableSet set];
 
-    UIButton* pick = H5GGBtn(@"选择目标进程 ▸", [H5GGTheme accent], 28);
+    UIButton* pick = H5GGBtn(@"选择目标进程 ▸", [H5GGTheme accent], 26);
     pick.tag = 2;
     [pick addTarget:self action:@selector(pickProc) forControlEvents:UIControlEventTouchUpInside];
     [self.scroll addSubview:pick];
 
-    // 类型胶囊（横向滚动）
     self.typeScroll = [[UIScrollView alloc] init];
     self.typeScroll.showsHorizontalScrollIndicator = NO;
     self.typeScroll.tag = 3;
@@ -556,19 +331,19 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     CGFloat x = 0;
     for (NSInteger i = 0; i < (NSInteger)types.count; i++) {
         NSString* t = types[i];
-        CGFloat bw = [t isEqualToString:@"STR"] ? 42 : 36;
-        UIButton* chip = H5GGBtn(t, [H5GGTheme card2], 26);
+        CGFloat bw = [t isEqualToString:@"STR"] ? 40 : 34;
+        H5GGChip* chip = H5GGMakeChip(t, 24);
         chip.titleLabel.font = [H5GGTheme font:10 bold:YES];
         chip.tag = 100 + i;
-        chip.frame = CGRectMake(x, 0, bw, 26);
+        chip.frame = CGRectMake(x, 0, bw, 24);
         [chip addTarget:self action:@selector(typeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.typeScroll addSubview:chip];
         [self.typeChips addObject:chip];
-        x += bw + 5;
+        x += bw + 4;
     }
-    self.typeScroll.contentSize = CGSizeMake(x, 26);
+    self.typeScroll.contentSize = CGSizeMake(x, 24);
 
-    self.valueField = H5GGFld(@"数值 / 字符串", 30);
+    self.valueField = H5GGFld(@"数值 / 范围 1.0~2.0 / 字符串", 30);
     self.valueField.tag = 4;
     self.valueField.returnKeyType = UIReturnKeySearch;
     self.valueField.delegate = self;
@@ -582,7 +357,7 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     NSArray* specs = @[@"改善", @"邻近", @"联合", @"清空"];
     NSMutableArray* acts = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 27);
+        UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 26);
         b.tag = 11 + i;
         [b addTarget:self action:@selector(action:) forControlEvents:UIControlEventTouchUpInside];
         [self.scroll addSubview:b];
@@ -590,28 +365,56 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     }
     self.actions = acts;
 
-    self.countLabel = H5GGLbl(@"结果: 0", 10, NO, [H5GGTheme text2]);
-    self.countLabel.tag = 20;
+    self.segment = [[UISegmentedControl alloc] initWithItems:@[@"结果", @"收藏"]];
+    self.segment.selectedSegmentIndex = 0;
+    self.segment.tintColor = [H5GGTheme accent];
+    if (@available(iOS 13.0, *)) {
+        self.segment.selectedSegmentTintColor = [H5GGTheme accent];
+        [self.segment setTitleTextAttributes:@{NSForegroundColorAttributeName:[UIColor whiteColor],
+                                               NSFontAttributeName:[H5GGTheme font:10 bold:YES]}
+                                    forState:UIControlStateSelected];
+        [self.segment setTitleTextAttributes:@{NSForegroundColorAttributeName:[H5GGTheme text2],
+                                               NSFontAttributeName:[H5GGTheme font:10 bold:NO]}
+                                    forState:UIControlStateNormal];
+    }
+    self.segment.tag = 20;
+    [self.segment addTarget:self action:@selector(segmentChanged) forControlEvents:UIControlEventValueChanged];
+    [self.scroll addSubview:self.segment];
+
+    self.countLabel = H5GGLbl(@"结果: 0", 9.5, NO, [H5GGTheme text2]);
+    self.countLabel.tag = 21;
     [self.scroll addSubview:self.countLabel];
 
-    self.rangeLabel = H5GGLbl(@"", 9, NO, [H5GGTheme text2]);
-    self.rangeLabel.tag = 21;
-    self.rangeLabel.textAlignment = NSTextAlignmentRight;
-    [self.scroll addSubview:self.rangeLabel];
+    // 结果工具行
+    NSArray* tools = @[@"全选", @"反选", @"收藏", @"清选"];
+    NSMutableArray* tbs = [NSMutableArray array];
+    for (NSInteger i = 0; i < (NSInteger)tools.count; i++) {
+        UIButton* b = H5GGBtn(tools[i], [H5GGTheme card2], 24);
+        b.tag = 200 + i;
+        [b addTarget:self action:@selector(toolAction:) forControlEvents:UIControlEventTouchUpInside];
+        [self.scroll addSubview:b];
+        [tbs addObject:b];
+    }
+    self.toolButtons = tbs;
+
+    self.resultsBox = [[UIView alloc] init];
+    [self.scroll addSubview:self.resultsBox];
 
     self.resultTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.resultTable.dataSource = self; self.resultTable.delegate = self;
-    self.resultTable.backgroundColor = [H5GGTheme card];
-    self.resultTable.separatorColor = [H5GGTheme separator];
-    self.resultTable.separatorInset = UIEdgeInsetsMake(0, 8, 0, 8);
-    self.resultTable.layer.cornerRadius = 9;
-    self.resultTable.layer.masksToBounds = YES;
-    self.resultTable.rowHeight = 30;
+    self.resultTable.backgroundColor = [UIColor clearColor];
+    self.resultTable.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.resultTable.rowHeight = 44;
     self.resultTable.tag = 30;
     self.resultTable.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    [self.scroll addSubview:self.resultTable];
+    self.resultTable.showsVerticalScrollIndicator = NO;
+    [self.resultsBox addSubview:self.resultTable];
 
-    self.editField = H5GGFld(@"写入的新值", 28);
+    UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPress:)];
+    lp.minimumPressDuration = 0.42;
+    [self.resultTable addGestureRecognizer:lp];
+
+    self.editField = H5GGFld(@"写入的新值（支持批量）", 28);
     self.editField.tag = 40;
     [self.scroll addSubview:self.editField];
 
@@ -622,38 +425,49 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 
     self.procTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.procTable.dataSource = self; self.procTable.delegate = self;
-    self.procTable.backgroundColor = [H5GGTheme card];
+    self.procTable.backgroundColor = [H5GGTheme card2];
     self.procTable.layer.cornerRadius = 10;
     self.procTable.rowHeight = 34;
     self.procTable.hidden = YES;
     self.procTable.tag = 50;
     [self.view addSubview:self.procTable];
 
-    [self typeTapped:self.typeChips[4]];   // 默认 I32
+    // 收藏子页
+    self.favVC = [[H5GGFavoritesVC alloc] init];
+    [self addChildViewController:self.favVC];
+    self.favVC.view.hidden = YES;
+    [self.view addSubview:self.favVC.view];
+
+    [self typeTapped:self.typeChips[4]];
 }
 
-- (void)typeTapped:(UIButton*)chip {
+- (void)typeTapped:(H5GGChip*)chip {
     NSInteger i = chip.tag - 100;
     NSArray* types = [self allTypes];
     if (i < 0 || i >= (NSInteger)types.count) return;
     self.currentType = types[i];
-    for (NSInteger k = 0; k < (NSInteger)self.typeChips.count; k++) {
-        UIButton* c = self.typeChips[k];
-        BOOL sel = (k == i);
-        c.backgroundColor = sel ? [H5GGTheme accent] : [H5GGTheme card2];
-        [c setTitleColor:sel ? [UIColor whiteColor] : [H5GGTheme text] forState:UIControlStateNormal];
-        c.layer.borderColor = sel ? [H5GGTheme accent2].CGColor : [UIColor colorWithWhite:1 alpha:0.07].CGColor;
-    }
-    self.valueField.placeholder = [self.currentType isEqualToString:@"STR"] ? @"要搜索的字符串" : @"数值，如 100 或 1.5~2.5";
+    for (NSInteger k = 0; k < (NSInteger)self.typeChips.count; k++)
+        self.typeChips[k].on = (k == i);
+    self.valueField.placeholder = [self.currentType isEqualToString:@"STR"] ? @"要搜索的字符串"
+        : @"数值，如 100 或 1.5~2.5";
+}
+
+- (void)segmentChanged {
+    self.showFav = (self.segment.selectedSegmentIndex == 1);
+    self.resultsBox.hidden = self.showFav;
+    self.favVC.view.hidden = !self.showFav;
+    self.editField.hidden = self.showFav;
+    UIView* wr = [self.scroll viewWithTag:15];
+    wr.hidden = self.showFav;
+    for (UIView* b in self.toolButtons) b.hidden = self.showFav;
+    self.countLabel.hidden = self.showFav;
+    if (self.showFav) [self.favVC refresh];
+    [self.view setNeedsLayout];
 }
 
 - (void)pickProc {
-    if (!self.showingProcs) {
-        self.procs = getRunningProcess() ?: @[];
-        self.showingProcs = YES;
-    } else {
-        self.showingProcs = NO;
-    }
+    self.procs = getRunningProcess() ?: @[];
+    self.showingProcs = !self.showingProcs;
     self.procTable.hidden = !self.showingProcs;
     if (self.showingProcs) [self.procTable reloadData];
     [self.view setNeedsLayout];
@@ -663,14 +477,15 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
     NSInteger idx = b.tag - 10;
     switch (idx) {
-        case 0: { // 新搜索：先清空再搜
+        case 0: {
             NSString* v = self.valueField.text ?: @"";
             if (!v.length) { [H5GGNativeToast show:@"请输入数值或字符串"]; return; }
             [h5gg clearResults];
+            [self.selected removeAllObjects];
             [self performSearchWithValue:v];
             break;
         }
-        case 1: { // 改善搜索（沿用当前结果集）
+        case 1: {
             NSString* v = self.valueField.text ?: @"";
             if (!v.length) { [H5GGNativeToast show:@"请输入要筛选的数值"]; return; }
             if ([h5gg getResultsCount] == 0) { [H5GGNativeToast show:@"结果为空，请先搜索"]; return; }
@@ -680,34 +495,35 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
             [self performSearchWithValue:v];
             break;
         }
-        case 2: { // 邻近搜索
+        case 2: {
             if ([h5gg getResultsCount] == 0) { [H5GGNativeToast show:@"请先搜索出结果"]; return; }
             __weak H5GGSearchVC* ws = self;
             [H5GGAlert prompt:@"邻近范围（十六进制 0x2~0x1000）" title:@"邻近搜索"
-                  defaultText:@"0x1000" completion:^(NSString* t) {
+                  defaultText:@"0x100" completion:^(NSString* t) {
                 if (!t.length) return;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [h5gg searchNearby:(ws.valueField.text ?: @"") param2:ws.currentType param3:t];
-                    [ws refresh];
+                    H5GGSearchVC* ss = ws; if (!ss) return;
+                    [h5gg searchNearby:(ss.valueField.text ?: @"") param2:ss.currentType param3:t];
+                    [ss refresh];
                 });
             }];
             break;
         }
-        case 3: { // 联合搜索
+        case 3: {
+            if ([self.currentType isEqualToString:@"STR"]) { [H5GGNativeToast show:@"联合搜索暂不支持字符串"]; return; }
             __weak H5GGSearchVC* ws = self;
-            NSString* hint = [self.currentType isEqualToString:@"STR"] ? @"联合搜索暂不支持字符串" : @"多个数值用分号分隔，如 100;200;300";
-            if ([self.currentType isEqualToString:@"STR"]) { [H5GGNativeToast show:hint]; return; }
-            [H5GGAlert prompt:hint title:[NSString stringWithFormat:@"联合搜索 (%@)", self.currentType]
+            [H5GGAlert prompt:@"多个数值用分号分隔（连续存放）" title:[NSString stringWithFormat:@"联合搜索 (%@)", self.currentType]
                   defaultText:@"100;200;300" completion:^(NSString* t) {
                 if (!t.length) return;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (h5gg) [h5gg searchGroup:t param2:ws.currentType param3:@"" param4:@""];
-                    [ws refresh];
+                    H5GGSearchVC* ss = ws; if (!ss) return;
+                    if (h5gg) [h5gg searchGroup:t param2:ss.currentType param3:@"" param4:@""];
+                    [ss refresh];
                 });
             }];
             break;
         }
-        case 4: [h5gg clearResults]; [self refresh]; break;
+        case 4: [h5gg clearResults]; [self.selected removeAllObjects]; [self refresh]; break;
         case 5: [self writeValue]; break;
     }
 }
@@ -718,32 +534,91 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     } else {
         [h5gg searchNumber:v param2:self.currentType param3:@"" param4:@""];
     }
+    [self.selected removeAllObjects];
     [self refresh];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)tf { [self action:(UIButton*)[self.scroll viewWithTag:10]]; return YES; }
 
+// 批量写入：优先写勾选，未勾选则全部（带确认）
 - (void)writeValue {
     if (!h5gg) return;
-    NSIndexPath* ip = [self.resultTable indexPathForSelectedRow];
-    if (!ip || ip.row >= (NSInteger)self.results.count) { [H5GGNativeToast show:@"请先点选一条结果"]; return; }
-    NSDictionary* item = self.results[ip.row];
-    NSString* type = item[@"type"] ?: self.currentType;
-    if ([type isEqualToString:@"STR"]) { [H5GGNativeToast show:@"字符串结果暂不支持写入"]; return; }
-    BOOL ok = [h5gg setValue:item[@"address"] param2:(self.editField.text ?: @"") param3:type];
-    [H5GGNativeToast show:ok ? @"写入成功" : @"写入失败"];
+    NSString* val = self.editField.text ?: @"";
+    if (!val.length) { [H5GGNativeToast show:@"请先输入要写入的新值"]; return; }
+    if (!self.results.count) { [H5GGNativeToast show:@"结果列表为空"]; return; }
+
+    if (self.selected.count == 0) {
+        [H5GGAlert confirm:[NSString stringWithFormat:@"未勾选任何地址，将写入全部 %lu 条结果，继续？", (unsigned long)self.results.count]
+                      title:@"写入全部" completion:^(BOOL ok) {
+            if (ok) [self doWrite:self.results value:val];
+        }];
+        return;
+    }
+    NSMutableArray* items = [NSMutableArray array];
+    for (NSDictionary* r in self.results)
+        if ([self.selected containsObject:r[@"address"]]) [items addObject:r];
+    [self doWrite:items value:val];
+}
+
+- (void)doWrite:(NSArray*)items value:(NSString*)val {
+    NSMutableArray* payload = [NSMutableArray array];
+    for (NSDictionary* r in items) {
+        NSString* type = r[@"type"] ?: self.currentType;
+        if ([type isEqualToString:@"STR"]) continue;
+        [payload addObject:@{ @"address": r[@"address"], @"type": type, @"value": val }];
+    }
+    if (!payload.count) { [H5GGNativeToast show:@"字符串结果不支持写入"]; return; }
+    int ok = [h5gg setValues:payload];
+    [H5GGNativeToast show:[NSString stringWithFormat:@"已写入 %d / %lu 条", ok, (unsigned long)payload.count]];
     [self refresh];
+}
+
+- (void)toolAction:(UIButton*)b {
+    NSInteger i = b.tag - 200;
+    switch (i) {
+        case 0:
+            for (NSDictionary* r in self.results) [self.selected addObject:r[@"address"]];
+            [self.resultTable reloadData];
+            [H5GGNativeToast show:[NSString stringWithFormat:@"已全选 %lu 条", (unsigned long)self.selected.count]];
+            break;
+        case 1:
+            for (NSDictionary* r in self.results) {
+                NSString* a = r[@"address"];
+                if ([self.selected containsObject:a]) [self.selected removeObject:a];
+                else [self.selected addObject:a];
+            }
+            [self.resultTable reloadData];
+            break;
+        case 2: {
+            NSArray* targets = nil;
+            if (self.selected.count) {
+                NSMutableArray* arr = [NSMutableArray array];
+                for (NSDictionary* r in self.results)
+                    if ([self.selected containsObject:r[@"address"]]) [arr addObject:r];
+                targets = arr;
+            } else {
+                targets = self.results;
+            }
+            if (!targets.count) { [H5GGNativeToast show:@"没有可收藏的地址"]; return; }
+            for (NSDictionary* r in targets)
+                [[H5GGAddressBook shared] addAddress:r[@"address"] type:r[@"type"] alias:@""];
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"H5GGFavoritesChanged" object:nil];
+            [H5GGNativeToast show:[NSString stringWithFormat:@"已收藏 %lu 条", (unsigned long)targets.count]];
+            break;
+        }
+        case 3: [self.selected removeAllObjects]; [self.resultTable reloadData]; break;
+    }
 }
 
 - (void)refresh {
     if (!h5gg) { self.results = @[]; }
     else {
         long cnt = [h5gg getResultsCount];
-        self.results = [h5gg getResults:(int)MIN(cnt, 500) param1:0] ?: @[];
-        self.countLabel.text = [NSString stringWithFormat:@"结果: %ld%s", cnt, cnt > 500 ? " (显示前500)" : ""];
+        // 最多显示 1000 条，兼顾内存与滚动性能
+        self.results = [h5gg getResults:(int)MIN(cnt, 1000) param1:0] ?: @[];
+        self.countLabel.text = [NSString stringWithFormat:@"结果 %ld%@ · 已选 %lu",
+                                cnt, cnt > 1000 ? @" (显示前1000)" : @"", (unsigned long)self.selected.count];
     }
-    NSDictionary* cfg = h5gg ? [h5gg getSearchRange] : @{@"from":@"0x0", @"to":@"0x200000000"};
-    self.rangeLabel.text = [NSString stringWithFormat:@"范围 %@-%@", cfg[@"from"] ?: @"0x0", cfg[@"to"] ?: @"0x200000000"];
     [self.resultTable reloadData];
 }
 
@@ -751,30 +626,66 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 - (NSInteger)tableView:(UITableView*)tv numberOfRowsInSection:(NSInteger)s {
     return tv == self.procTable ? (NSInteger)self.procs.count : (NSInteger)self.results.count;
 }
+
 - (UITableViewCell*)tableView:(UITableView*)tv cellForRowAtIndexPath:(NSIndexPath*)ip {
-    static NSString* cid = @"c";
-    UITableViewCell* cell = [tv dequeueReusableCellWithIdentifier:cid];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-        cell.textLabel.font = [UIFont fontWithName:@"Menlo" size:10] ?: [H5GGTheme font:10 bold:NO];
-        cell.detailTextLabel.font = [H5GGTheme font:9 bold:NO];
-        cell.backgroundColor = [H5GGTheme card];
-        cell.selectedBackgroundView = [[UIView alloc] init];
-        cell.selectedBackgroundView.backgroundColor = [[H5GGTheme accent] colorWithAlphaComponent:0.25];
-    }
-    cell.textLabel.textColor = [H5GGTheme text];
-    cell.detailTextLabel.textColor = [H5GGTheme text2];
     if (tv == self.procTable) {
+        static NSString* pidc = @"proc";
+        UITableViewCell* cell = [tv dequeueReusableCellWithIdentifier:pidc];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:pidc];
+            cell.textLabel.font = [H5GGTheme font:12 bold:YES];
+            cell.textLabel.textColor = [H5GGTheme text];
+            cell.detailTextLabel.font = [H5GGTheme font:9 bold:NO];
+            cell.detailTextLabel.textColor = [H5GGTheme text2];
+            cell.backgroundColor = [H5GGTheme card2];
+        }
         NSDictionary* p = self.procs[ip.row];
         cell.textLabel.text = p[@"name"] ?: @"?";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"PID %@", p[@"pid"] ?: @"-"];
-    } else {
-        NSDictionary* r = self.results[ip.row];
-        cell.textLabel.text = [NSString stringWithFormat:@"%@  %@", r[@"address"] ?: @"?", r[@"value"] ?: @"?"];
-        cell.detailTextLabel.text = r[@"type"] ?: @"";
+        return cell;
     }
+
+    static NSString* cid = @"res";
+    H5GGAddrCell* cell = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!cell) cell = [[H5GGAddrCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+    cell.check.hidden = NO;
+    NSDictionary* r = self.results[ip.row];
+    NSString* addr = r[@"address"] ?: @"?";
+    NSString* type = r[@"type"] ?: self.currentType;
+
+    cell.title.text = addr;
+    NSDictionary* mod = H5GGModuleForAddr(H5GGParseAddr(addr));
+    cell.sub.text = [NSString stringWithFormat:@"%@%@", H5GGTypeDisplay(type),
+                     mod ? [NSString stringWithFormat:@"  ·  %@+%@", mod[@"name"], mod[@"offset"]] : @""];
+    cell.value.text = r[@"value"] ?: @"";
+    [cell setChecked:[self.selected containsObject:addr]];
+    [cell setStarred:[[H5GGAddressBook shared] containsAddress:addr]];
+    [cell setHighlightRow:NO];
+
+    __weak H5GGSearchVC* ws = self;
+    cell.onCheck = ^{
+        H5GGSearchVC* ss = ws; if (!ss) return;
+        if ([ss.selected containsObject:addr]) [ss.selected removeObject:addr];
+        else [ss.selected addObject:addr];
+        [ss.resultTable reloadData];
+        ss.countLabel.text = [NSString stringWithFormat:@"结果 %ld · 已选 %lu",
+                              (long)ss.results.count, (unsigned long)ss.selected.count];
+    };
+    cell.onStar = ^{
+        H5GGAddressBook* book = [H5GGAddressBook shared];
+        if ([book containsAddress:addr]) {
+            [book removeAddress:addr];
+            [H5GGNativeToast show:@"已取消收藏"];
+        } else {
+            [book addAddress:addr type:type alias:@""];
+            [H5GGNativeToast show:@"已收藏（长按可改别名）"];
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"H5GGFavoritesChanged" object:nil];
+        [tv reloadData];
+    };
     return cell;
 }
+
 - (void)tableView:(UITableView*)tv didSelectRowAtIndexPath:(NSIndexPath*)ip {
     if (tv == self.procTable) {
         if (h5gg) [h5gg setTargetProc:[self.procs[ip.row][@"pid"] intValue]];
@@ -782,76 +693,86 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
         self.procTable.hidden = YES;
         [H5GGNativeToast show:[NSString stringWithFormat:@"已选择 PID %@", self.procs[ip.row][@"pid"] ?: @"?"]];
         [self refresh];
-    } else {
-        NSDictionary* r = self.results[ip.row];
-        if (![r[@"type"] isEqualToString:@"STR"]) self.editField.text = r[@"value"];
+        return;
     }
+    NSDictionary* r = self.results[ip.row];
+    NSString* addr = r[@"address"];
+    if ([self.selected containsObject:addr]) [self.selected removeObject:addr];
+    else [self.selected addObject:addr];
+    [tv reloadData];
+    self.countLabel.text = [NSString stringWithFormat:@"结果 %ld · 已选 %lu",
+                            (long)self.results.count, (unsigned long)self.selected.count];
+}
+
+- (void)longPress:(UILongPressGestureRecognizer*)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    CGPoint p = [g locationInView:self.resultTable];
+    NSIndexPath* ip = [self.resultTable indexPathForRowAtPoint:p];
+    if (!ip || ip.row >= (NSInteger)self.results.count) return;
+    NSDictionary* r = self.results[ip.row];
+    H5GGAddressActions(r[@"address"], r[@"type"] ?: self.currentType, nil);
 }
 
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    CGFloat pad = 8;
+    CGFloat pad = 6;
     BOOL land = w > h;
+    CGFloat usableH = h - H5GGTabReserve(self.view.bounds.size);
 
-    // 横屏：左侧控制列 + 右侧结果；竖屏：上下堆叠
-    CGFloat colW = land ? MIN(300.0, w * 0.46) : (w - 2*pad);
-    CGFloat cy = 6;
-
+    CGFloat cy = 4;
     UIView* pick = [self.scroll viewWithTag:2];
-    pick.frame = CGRectMake(pad, cy, colW, 28); cy += 33;
+    pick.frame = CGRectMake(pad, cy, w - 2*pad, 26); cy += 30;
 
-    self.typeScroll.frame = CGRectMake(pad, cy, colW, 26); cy += 31;
-    // 类型滚动内容宽度
+    self.typeScroll.frame = CGRectMake(pad, cy, w - 2*pad, 24);
     CGFloat tx = 0;
-    for (UIButton* c in self.typeChips) { c.frame = CGRectMake(tx, 0, c.bounds.size.width, 26); tx += c.bounds.size.width + 5; }
-    self.typeScroll.contentSize = CGSizeMake(tx, 26);
+    for (H5GGChip* c in self.typeChips) { c.frame = CGRectMake(tx, 0, c.bounds.size.width, 24); tx += c.bounds.size.width + 4; }
+    self.typeScroll.contentSize = CGSizeMake(tx, 24);
+    cy += 28;
 
-    CGFloat goW = 58;
-    self.valueField.frame = CGRectMake(pad, cy, colW - goW - 6, 30);
+    CGFloat goW = 54;
+    self.valueField.frame = CGRectMake(pad, cy, w - 2*pad - goW - 5, 30);
     UIView* go = [self.scroll viewWithTag:10];
-    go.frame = CGRectMake(pad + colW - goW, cy, goW, 30);
-    cy += 35;
+    go.frame = CGRectMake(w - pad - goW, cy, goW, 30);
+    cy += 34;
 
-    CGFloat gap = 6;
-    CGFloat bw = (colW - gap * 3) / 4.0;
-    for (NSInteger i = 0; i < (NSInteger)self.actions.count; i++) {
-        UIView* b = self.actions[i];
-        b.frame = CGRectMake(pad + i*(bw+gap), cy, bw, 27);
-    }
-    cy += 32;
+    CGFloat gap = 5;
+    CGFloat bw = (w - 2*pad - gap*3) / 4.0;
+    for (NSInteger i = 0; i < (NSInteger)self.actions.count; i++)
+        ((UIView*)self.actions[i]).frame = CGRectMake(pad + i*(bw+gap), cy, bw, 26);
+    cy += 30;
 
-    self.countLabel.frame = CGRectMake(pad, cy, colW * 0.45, 14);
-    self.rangeLabel.frame = CGRectMake(pad + colW * 0.45, cy, colW * 0.55, 14);
-    cy += 17;
+    // 分段 + 计数
+    CGFloat segW = MIN(120, (w - 2*pad) * 0.36);
+    self.segment.frame = CGRectMake(pad, cy, segW, 24);
+    self.countLabel.frame = CGRectMake(pad + segW + 6, cy + 6, w - 2*pad - segW - 8, 13);
+    cy += 28;
 
-    if (land) {
-        // 右侧结果区
-        CGFloat rx = pad + colW + 8;
-        CGFloat rw = w - rx - pad;
-        CGFloat ry = 6;
-        CGFloat tableH = h - ry - 44;
-        self.resultTable.frame = CGRectMake(rx, ry, rw, tableH);
-        self.editField.frame = CGRectMake(rx, ry + tableH + 6, rw - 80, 28);
-        UIView* wr = [self.scroll viewWithTag:15];
-        wr.frame = CGRectMake(rx + rw - 74, ry + tableH + 6, 74, 28);
-        self.scroll.contentSize = CGSizeMake(w, h);
-    } else {
-        CGFloat tableH = MAX(120.0, h - cy - 46);
-        self.resultTable.frame = CGRectMake(pad, cy, w - 2*pad, tableH);
-        cy += tableH + 6;
-        self.editField.frame = CGRectMake(pad, cy, w - 2*pad - 78, 28);
-        UIView* wr = [self.scroll viewWithTag:15];
-        wr.frame = CGRectMake(w - pad - 72, cy, 72, 28);
-        self.scroll.contentSize = CGSizeMake(w, cy + 34);
-    }
+    // 工具行
+    CGFloat tw = (w - 2*pad - gap*3) / 4.0;
+    for (NSInteger i = 0; i < (NSInteger)self.toolButtons.count; i++)
+        ((UIView*)self.toolButtons[i]).frame = CGRectMake(pad + i*(tw+gap), cy, tw, 24);
+    cy += 27;
 
-    self.procTable.frame = CGRectMake(pad, 40, w - 2*pad, MIN(self.procs.count * 34.0 + 8, h - 90));
+    CGFloat bottomH = 34;
+    CGFloat listH = MAX(90, usableH - cy - bottomH - 4);
+    self.resultsBox.frame = CGRectMake(pad, cy, w - 2*pad, listH);
+    self.resultTable.frame = self.resultsBox.bounds;
+    self.favVC.view.frame = [self.view convertRect:self.resultsBox.frame fromView:self.scroll];
+
+    cy += listH + 5;
+    CGFloat writeW = 66;
+    self.editField.frame = CGRectMake(pad, cy, w - 2*pad - writeW - 5, 28);
+    UIView* wr = [self.scroll viewWithTag:15];
+    wr.frame = CGRectMake(w - pad - writeW, cy, writeW, 28);
+
+    self.scroll.contentSize = CGSizeMake(w, usableH);
+    self.procTable.frame = CGRectMake(pad, 32, w - 2*pad, MIN(self.procs.count * 34.0 + 8, h - 70));
 }
 
 @end
 
 // ===========================================================================
-// 8. Lua 脚本（内嵌原 H5 页面，h5gg.* / gg.* 全兼容）
+// 4. 脚本 IDE（内嵌自研 H5 页面）
 // ===========================================================================
 @interface H5GGScriptVC : H5GGPageVC
 @end
@@ -859,36 +780,40 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 - (void)buildContent {
     if (floatH5) {
         floatH5.frame = CGRectZero;
-        floatH5.backgroundColor = [H5GGTheme bg];
+        floatH5.backgroundColor = [UIColor clearColor];
+        floatH5.opaque = NO;
         [self.view addSubview:floatH5];
     }
 }
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    if (floatH5) floatH5.frame = CGRectMake(2, 2, w - 4, h - 4);
+    if (floatH5) floatH5.frame = CGRectMake(0, 0, w, h);
 }
 @end
 
 // ===========================================================================
-// 9. 宿主 Lua 桥接
+// 5. 宿主 Lua 桥接（带日志与结果反馈）
 // ===========================================================================
 @interface H5GGBridgeVC : H5GGPageVC
 @property (nonatomic, strong) UITextView* codeView;
+@property (nonatomic, strong) UITextView* logView;
 @property (nonatomic, strong) UITextField* stateField;
 @property (nonatomic, strong) UILabel* statusLabel;
 @property (nonatomic, strong) NSArray* actionButtons;
 @end
+
 @implementation H5GGBridgeVC
 
 - (void)buildContent {
-    self.statusLabel = H5GGLbl(@"状态: 未初始化", 10, NO, [H5GGTheme text2]);
+    self.statusLabel = H5GGLbl(@"状态: 未初始化", 9.5, NO, [H5GGTheme text2]);
+    self.statusLabel.numberOfLines = 2;
     self.statusLabel.tag = 1;
     [self.scroll addSubview:self.statusLabel];
 
     NSArray* specs = @[@"初始化",@"解析符号",@"扫描状态",@"设置State",@"验证",@"安装Helper",@"执行",@"事件模板"];
     NSMutableArray* bs = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        UIButton* b = H5GGBtn(specs[i], i == 6 ? [H5GGTheme accent] : [H5GGTheme card2], 27);
+        UIButton* b = H5GGBtn(specs[i], i == 6 ? [H5GGTheme accent] : [H5GGTheme card2], 26);
         b.tag = 20 + i;
         [b addTarget:self action:@selector(action:) forControlEvents:UIControlEventTouchUpInside];
         [self.scroll addSubview:b];
@@ -900,90 +825,162 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     self.stateField.tag = 30;
     [self.scroll addSubview:self.stateField];
 
+    self.logView = [[UITextView alloc] init];
+    self.logView.backgroundColor = [H5GGTheme card];
+    self.logView.textColor = [H5GGTheme text2];
+    self.logView.font = [H5GGTheme mono:9.5 bold:NO];
+    self.logView.editable = NO;
+    self.logView.layer.cornerRadius = 8;
+    self.logView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
+    self.logView.tag = 31;
+    [self.scroll addSubview:self.logView];
+
     self.codeView = [[UITextView alloc] init];
     self.codeView.backgroundColor = [H5GGTheme card];
     self.codeView.textColor = [H5GGTheme text];
-    self.codeView.font = [UIFont fontWithName:@"Menlo" size:11] ?: [H5GGTheme font:11 bold:NO];
+    self.codeView.font = [H5GGTheme mono:10.5 bold:NO];
     self.codeView.text = @"local e = game:eventBarn():AddEventByMetaName(\"AvatarChargeEnergy\")\ne:addAmount(1.0); e:duration(1.0); e:chargeBreath(true); e:Start(0)";
     self.codeView.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.codeView.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.codeView.layer.cornerRadius = 9;
-    self.codeView.layer.masksToBounds = YES;
+    self.codeView.spellCheckingType = UITextSpellCheckingTypeNo;
+    self.codeView.layer.cornerRadius = 8;
     self.codeView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
     self.codeView.tag = 40;
     [self.scroll addSubview:self.codeView];
+
+    [self log:@"等待操作：先「初始化」，再「解析符号」→「扫描状态」→「设置State」→「验证」"];
+}
+
+- (void)log:(NSString*)line
+{
+    if (!line.length) return;
+    NSString* old = self.logView.text ?: @"";
+    NSString* ts = [NSDateFormatter localizedStringFromDate:[NSDate date] dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle];
+    NSString* add = [NSString stringWithFormat:@"[%@] %@\n", ts, line];
+    self.logView.text = [old stringByAppendingString:add];
+    if (self.logView.text.length > 4000)
+        self.logView.text = [self.logView.text substringFromIndex:self.logView.text.length - 3000];
+    [self.logView scrollRangeToVisible:NSMakeRange(self.logView.text.length - 1, 1)];
 }
 
 - (void)action:(UIButton*)b {
-    if (!h5gg) return;
-    switch (b.tag - 20) {
-        case 0: [h5gg luaBridgeInit:@"sky"]; break;
-        case 1: [h5gg luaBridgeDlsym]; break;
-        case 2: [h5gg luaBridgeScan:16]; break;
-        case 3: { NSString* s = self.stateField.text; if (s.length) [h5gg luaBridgeSetState:s]; break; }
-        case 4: [h5gg luaBridgeValidate]; break;
-        case 5: [h5gg luaBridgeInstallHelpers]; break;
+    if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; [self log:@"✗ 引擎未就绪"]; return; }
+    NSInteger i = b.tag - 20;
+    BOOL ok = NO;
+    NSString* msg = @"";
+    switch (i) {
+        case 0:
+            if (!h5gg.targetpid) { msg = @"请先到「搜索」页选择目标进程"; break; }
+            ok = [h5gg luaBridgeInit:@"sky"];
+            msg = ok ? @"配置已加载 (sky)" : @"初始化失败：内置配置不匹配，可尝试「解析符号」";
+            break;
+        case 1: {
+            int n = [h5gg luaBridgeDlsym];
+            ok = n > 0;
+            msg = [NSString stringWithFormat:@"解析到 %d 个 Lua 函数", n];
+            break;
+        }
+        case 2: {
+            int n = [h5gg luaBridgeScan:16];
+            ok = n > 0;
+            msg = [NSString stringWithFormat:@"扫描到 %d 个 lua_State", n];
+            break;
+        }
+        case 3: {
+            NSString* s = self.stateField.text;
+            if (!s.length) { msg = @"请填写 lua_State 地址"; break; }
+            ok = [h5gg luaBridgeSetState:s];
+            msg = ok ? [NSString stringWithFormat:@"已设置 lua_State %@", s] : @"设置失败：地址无效";
+            break;
+        }
+        case 4: {
+            ok = [h5gg luaBridgeValidate];
+            msg = ok ? @"状态验证通过，可以执行 Lua" : @"验证失败：先完成 初始化/扫描/设置State";
+            break;
+        }
+        case 5: {
+            NSString* r = [h5gg luaBridgeInstallHelpers];
+            ok = YES;
+            msg = r.length ? r : @"Helper 已安装";
+            break;
+        }
         case 6: {
             NSString* code = self.codeView.text ?: @"";
+            if (!code.length) { msg = @"代码为空"; break; }
             NSString* r = [h5gg luaBridgeExec:code];
-            [H5GGNativeToast show:(r.length ? r : @"已执行")];
+            ok = (r.length == 0);
+            msg = ok ? @"执行成功" : [NSString stringWithFormat:@"执行失败: %@", r];
             break;
         }
         case 7:
             self.codeView.text = @"local e = game:eventBarn():AddEventByMetaName(\"AvatarChargeEnergy\")\ne:addAmount(1.0); e:duration(1.0); e:chargeBreath(true); e:Start(0)";
+            ok = YES; msg = @"已载入事件模板";
             break;
     }
+    [self log:[NSString stringWithFormat:@"%@ %@", ok ? @"✓" : @"✗", msg]];
+    [H5GGNativeToast show:msg];
     [self refresh];
 }
 
 - (void)refresh {
     if (!h5gg) return;
     NSDictionary* st = [h5gg luaBridgeStatus];
-    self.statusLabel.text = [NSString stringWithFormat:@"状态: %@", st.count ? [st description] : @"未初始化"];
+    if (!st.count) { self.statusLabel.text = @"状态: 未初始化"; return; }
+    NSMutableArray* parts = [NSMutableArray array];
+    for (NSString* k in st) [parts addObject:[NSString stringWithFormat:@"%@=%@", k, st[k]]];
+    self.statusLabel.text = [NSString stringWithFormat:@"状态: %@", [parts componentsJoinedByString:@"  "]];
 }
 
 - (void)layoutContent {
-    CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height, pad = 8;
+    CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height, pad = 6;
+    BOOL land = w > h;
     CGFloat y = 4;
-    UIButton* first = self.actionButtons.firstObject;
     CGFloat gap = 5;
     NSInteger cols = 4;
     CGFloat bw = (w - 2*pad - gap*(cols-1)) / cols;
     for (NSInteger i = 0; i < (NSInteger)self.actionButtons.count; i++) {
         UIButton* b = self.actionButtons[i];
         NSInteger r = i / cols, c = i % cols;
-        b.frame = CGRectMake(pad + c*(bw+gap), y + r*(27+gap), bw, 27);
-        (void)first;
+        b.frame = CGRectMake(pad + c*(bw+gap), y + r*(26+gap), bw, 26);
     }
-    y += 2 * (27 + gap) + 2;
+    y += 2 * (26 + gap) + 2;
 
-    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 14); y += 16;
-    self.stateField.frame = CGRectMake(pad, y, w - 2*pad, 28); y += 33;
-    CGFloat codeH = MAX(90.0, h - y - 10);
-    self.codeView.frame = CGRectMake(pad, y, w - 2*pad, codeH);
-    self.scroll.contentSize = CGSizeMake(w, h);
+    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 28;
+    self.stateField.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 30;
+
+    CGFloat usableH = h - H5GGTabReserve(self.view.bounds.size);
+    CGFloat rest = MAX(120, usableH - y - 4);
+    CGFloat logH = land ? rest * 0.45 : rest * 0.34;
+    self.logView.frame = CGRectMake(pad, y, w - 2*pad, logH);
+    y += logH + 5;
+    self.codeView.frame = CGRectMake(pad, y, w - 2*pad, MAX(70, usableH - y - 2));
+    self.scroll.contentSize = CGSizeMake(w, usableH);
 }
 
 @end
 
 // ===========================================================================
-// 10. Lua 控制台（内嵌）
+// 6. Lua 控制台
 // ===========================================================================
 @interface H5GGConsoleVC : H5GGPageVC
 @property (nonatomic, strong) H5GGLuaConsoleView* console;
 @end
 @implementation H5GGConsoleVC
 - (void)buildContent {
-    self.console = [[H5GGLuaConsoleView alloc] initWithFrame:CGRectZero];
+    self.scroll.hidden = YES;
+    self.console = [[H5GGLuaConsoleView alloc] initWithFrame:self.view.bounds];
+    self.console.embedded = YES;
     [self.view addSubview:self.console];
 }
 - (void)layoutContent {
-    self.console.frame = CGRectMake(2, 2, self.view.bounds.size.width - 4, self.view.bounds.size.height - 4);
+    CGSize s = self.view.bounds.size;
+    CGFloat reserve = H5GGTabReserve(s);
+    self.console.frame = CGRectMake(4, 4, s.width - 8, s.height - 4 - reserve);
 }
 @end
 
 // ===========================================================================
-// 11. 设置（搜索范围 / 浮点误差 / 窗口 / 主题）
+// 7. 设置
 // ===========================================================================
 @interface H5GGSettingsVC : H5GGPageVC
 @property (nonatomic, strong) UITextField* fromField;
@@ -995,15 +992,14 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 @property (nonatomic, strong) UILabel* scaleLabel;
 @property (nonatomic, strong) UISwitch* fullSwitch;
 @property (nonatomic, strong) UISwitch* followSwitch;
+@property (nonatomic, strong) UILabel* favLabel;
 @property (nonatomic, strong) NSArray* actionBtns;
 @end
 
 @implementation H5GGSettingsVC
 
 - (void)buildContent {
-    CGFloat pad = 8;
-
-    UILabel* h1 = H5GGLbl(@"搜索范围", 12, YES, [H5GGTheme accent2]);
+    UILabel* h1 = H5GGLbl(@"搜索范围", 11.5, YES, [H5GGTheme accent2]);
     h1.tag = 1; [self.scroll addSubview:h1];
 
     self.fromField = H5GGFld(@"下限 0x0", 28); self.fromField.tag = 2; [self.scroll addSubview:self.fromField];
@@ -1013,15 +1009,15 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     [self.saveRangeBtn addTarget:self action:@selector(saveRange) forControlEvents:UIControlEventTouchUpInside];
     [self.scroll addSubview:self.saveRangeBtn];
 
-    UILabel* h2 = H5GGLbl(@"浮点误差", 12, YES, [H5GGTheme accent2]);
+    UILabel* h2 = H5GGLbl(@"浮点误差", 11.5, YES, [H5GGTheme accent2]);
     h2.tag = 5; [self.scroll addSubview:h2];
-    self.tolField = H5GGFld(@"如 0.01", 28); self.tolField.tag = 6; [self.scroll addSubview:self.tolField];
+    self.tolField = H5GGFld(@"如 0.01，0 表示精确匹配", 28); self.tolField.tag = 6; [self.scroll addSubview:self.tolField];
     UIButton* applyTol = H5GGBtn(@"应用", [H5GGTheme card2], 28);
     applyTol.tag = 7;
     [applyTol addTarget:self action:@selector(applyTolerance) forControlEvents:UIControlEventTouchUpInside];
     [self.scroll addSubview:applyTol];
 
-    UILabel* h3 = H5GGLbl(@"窗口与外观", 12, YES, [H5GGTheme accent2]);
+    UILabel* h3 = H5GGLbl(@"窗口与外观", 11.5, YES, [H5GGTheme accent2]);
     h3.tag = 8; [self.scroll addSubview:h3];
 
     self.scaleLabel = H5GGLbl(@"60%", 10, NO, [H5GGTheme accent2]);
@@ -1039,42 +1035,52 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     self.fullSwitch = [[UISwitch alloc] init];
     self.fullSwitch.on = gWindowLayout.fullscreen;
     self.fullSwitch.onTintColor = [H5GGTheme accent];
-    self.fullSwitch.transform = CGAffineTransformMakeScale(0.78, 0.78);
+    self.fullSwitch.transform = CGAffineTransformMakeScale(0.75, 0.75);
     self.fullSwitch.tag = 11;
     [self.fullSwitch addTarget:self action:@selector(fullChanged) forControlEvents:UIControlEventValueChanged];
     [self.scroll addSubview:self.fullSwitch];
 
-    UILabel* fullLab = H5GGLbl(@"全屏模式", 11, NO, [H5GGTheme text]);
+    UILabel* fullLab = H5GGLbl(@"全屏模式", 10.5, NO, [H5GGTheme text]);
     fullLab.tag = 12; [self.scroll addSubview:fullLab];
 
     self.followSwitch = [[UISwitch alloc] init];
     self.followSwitch.on = gWindowLayout.followOrientation;
     self.followSwitch.onTintColor = [H5GGTheme accent];
-    self.followSwitch.transform = CGAffineTransformMakeScale(0.78, 0.78);
+    self.followSwitch.transform = CGAffineTransformMakeScale(0.75, 0.75);
     self.followSwitch.tag = 13;
     [self.followSwitch addTarget:self action:@selector(followChanged) forControlEvents:UIControlEventValueChanged];
     [self.scroll addSubview:self.followSwitch];
 
-    UILabel* followLab = H5GGLbl(@"跟随横竖屏", 11, NO, [H5GGTheme text]);
+    UILabel* followLab = H5GGLbl(@"跟随横竖屏", 10.5, NO, [H5GGTheme text]);
     followLab.tag = 14; [self.scroll addSubview:followLab];
 
     self.themeSel = [[UISegmentedControl alloc] initWithItems:@[@"深色", @"浅色", @"系统"]];
     self.themeSel.selectedSegmentIndex = [H5GGTheme style];
     self.themeSel.tintColor = [H5GGTheme accent];
     self.themeSel.tag = 15;
+    if (@available(iOS 13.0, *)) self.themeSel.selectedSegmentTintColor = [H5GGTheme accent];
     [self.themeSel addTarget:self action:@selector(themeChanged) forControlEvents:UIControlEventValueChanged];
     [self.scroll addSubview:self.themeSel];
+
+    self.favLabel = H5GGLbl(@"", 9.5, NO, [H5GGTheme text2]);
+    self.favLabel.tag = 16;
+    [self.scroll addSubview:self.favLabel];
 
     NSArray* specs = @[@"复位窗口", @"显示悬浮球", @"隐藏面板", @"关于"];
     NSMutableArray* acts = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 28);
+        UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 27);
         b.tag = 60 + i;
         [b addTarget:self action:@selector(action:) forControlEvents:UIControlEventTouchUpInside];
         [self.scroll addSubview:b];
         [acts addObject:b];
     }
     self.actionBtns = acts;
+
+    UIButton* clearFav = H5GGBtn(@"清空收藏", [H5GGTheme danger], 27);
+    clearFav.tag = 70;
+    [clearFav addTarget:self action:@selector(clearFavorites) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:clearFav];
 
     [self refresh];
 }
@@ -1087,6 +1093,8 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     self.scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)self.scaleSlider.value];
     self.fullSwitch.on = gWindowLayout.fullscreen;
     self.followSwitch.on = gWindowLayout.followOrientation;
+    self.favLabel.text = [NSString stringWithFormat:@"收藏地址：%lu 条（搜索页「收藏」可分页查看）",
+                          (unsigned long)[H5GGAddressBook shared].count];
 }
 
 - (void)saveRange {
@@ -1103,6 +1111,17 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     [self refresh];
 }
 
+- (void)clearFavorites {
+    [H5GGAlert confirm:@"确定清空所有收藏地址？" title:@"清空收藏" completion:^(BOOL ok) {
+        if (!ok) return;
+        [[H5GGAddressBook shared].items removeAllObjects];
+        [[H5GGAddressBook shared] save];
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"H5GGFavoritesChanged" object:nil];
+        [H5GGNativeToast show:@"已清空收藏"];
+        [self refresh];
+    }];
+}
+
 - (void)themeChanged {
     [H5GGTheme setStyle:(H5GGThemeStyle)self.themeSel.selectedSegmentIndex];
     if (self.owner && [self.owner respondsToSelector:@selector(refreshAll)])
@@ -1112,17 +1131,15 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     self.scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)self.scaleSlider.value];
     [H5GGWindowManager applyLayoutWithScale:self.scaleSlider.value fullscreen:self.fullSwitch.on];
 }
-- (void)fullChanged {
-    [H5GGWindowManager applyLayoutWithScale:self.scaleSlider.value fullscreen:self.fullSwitch.on];
-}
+- (void)fullChanged { [H5GGWindowManager applyLayoutWithScale:self.scaleSlider.value fullscreen:self.fullSwitch.on]; }
 - (void)followChanged { gWindowLayout.followOrientation = self.followSwitch.on; }
 
 - (void)action:(UIButton*)b {
     switch (b.tag - 60) {
-        case 0: [H5GGWindowManager reset]; self.scaleSlider.value = 60; self.scaleLabel.text = @"60%"; self.fullSwitch.on = NO; break;
+        case 0: [H5GGWindowManager reset]; self.scaleSlider.value = 94; self.scaleLabel.text = @"94%"; self.fullSwitch.on = NO; break;
         case 1: showFloatWindow(YES); break;
         case 2: showFloatWindow(NO); break;
-        case 3: [H5GGNativeToast show:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI", @H5GG_VERSION]]; break;
+        case 3: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION] title:@"关于"]; break;
     }
 }
 
@@ -1132,108 +1149,70 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     CGFloat colW = land ? (w - 3*pad) / 2.0 : (w - 2*pad);
     CGFloat y = 4;
 
-    UIView* h1 = [self.scroll viewWithTag:1]; h1.frame = CGRectMake(pad, y, colW, 16); y += 19;
+    UIView* h1 = [self.scroll viewWithTag:1]; h1.frame = CGRectMake(pad, y, colW, 15); y += 18;
     CGFloat half = (colW - 6) / 2.0;
     self.fromField.frame = CGRectMake(pad, y, half, 28);
     self.toField.frame = CGRectMake(pad + half + 6, y, half, 28);
-    self.saveRangeBtn.frame = CGRectMake(pad, y + 33, colW, 28);
-    CGFloat leftBottom = y + 33 + 28;
+    self.saveRangeBtn.frame = CGRectMake(pad, y + 32, colW, 28);
+    CGFloat leftBottom = y + 32 + 28;
 
-    // 右列（横屏）/ 续行（竖屏）
-    CGFloat y2 = (land ? 4 : leftBottom + 12);
+    CGFloat y2 = (land ? 4 : leftBottom + 10);
     CGFloat x2 = land ? (pad * 2 + colW) : pad;
 
-    UIView* h2 = [self.scroll viewWithTag:5]; h2.frame = CGRectMake(x2, y2, colW, 16); y2 += 19;
-    self.tolField.frame = CGRectMake(x2, y2, colW - 58, 28);
+    UIView* h2 = [self.scroll viewWithTag:5]; h2.frame = CGRectMake(x2, y2, colW, 15); y2 += 18;
+    self.tolField.frame = CGRectMake(x2, y2, colW - 56, 28);
     UIView* applyTol = [self.scroll viewWithTag:7];
-    applyTol.frame = CGRectMake(x2 + colW - 52, y2, 52, 28);
-    y2 += 36;
+    applyTol.frame = CGRectMake(x2 + colW - 50, y2, 50, 28);
+    y2 += 34;
 
-    UIView* h3 = [self.scroll viewWithTag:8]; h3.frame = CGRectMake(x2, y2, colW, 16); y2 += 19;
+    UIView* h3 = [self.scroll viewWithTag:8]; h3.frame = CGRectMake(x2, y2, colW, 15); y2 += 18;
 
-    self.scaleLabel.frame = CGRectMake(x2 + colW - 46, y2, 46, 14);
-    self.scaleSlider.frame = CGRectMake(x2, y2 + 2, colW - 52, 24); y2 += 30;
+    self.scaleLabel.frame = CGRectMake(x2 + colW - 44, y2, 44, 13);
+    self.scaleSlider.frame = CGRectMake(x2, y2 + 1, colW - 50, 24); y2 += 28;
 
     UIView* fullLab = [self.scroll viewWithTag:12];
-    fullLab.frame = CGRectMake(x2, y2, colW - 60, 24);
-    self.fullSwitch.center = CGPointMake(x2 + colW - 24, y2 + 12); y2 += 30;
+    fullLab.frame = CGRectMake(x2, y2, colW - 56, 22);
+    self.fullSwitch.center = CGPointMake(x2 + colW - 22, y2 + 11); y2 += 28;
 
     UIView* followLab = [self.scroll viewWithTag:14];
-    followLab.frame = CGRectMake(x2, y2, colW - 60, 24);
-    self.followSwitch.center = CGPointMake(x2 + colW - 24, y2 + 12); y2 += 30;
+    followLab.frame = CGRectMake(x2, y2, colW - 56, 22);
+    self.followSwitch.center = CGPointMake(x2 + colW - 22, y2 + 11); y2 += 28;
 
-    self.themeSel.frame = CGRectMake(x2, y2, colW, 28); y2 += 34;
+    self.themeSel.frame = CGRectMake(x2, y2, colW, 26); y2 += 30;
 
-    // 操作按钮：横屏放右列底部，竖屏接在下面
-    CGFloat by = land ? MAX(y2, y + 33 + 28 + 12) : y2;
-    CGFloat bx = land ? x2 : pad;
-    CGFloat gap = 6, bw = (colW - gap) / 2.0;
+    self.favLabel.frame = CGRectMake(x2, y2, colW, 13); y2 += 17;
+
+    CGFloat by = y2 + 2;
+    CGFloat bx = x2;
+    CGFloat gap = 5, bw = (colW - gap) / 2.0;
     for (NSInteger i = 0; i < (NSInteger)self.actionBtns.count; i++) {
         UIView* b = self.actionBtns[i];
         NSInteger r = i / 2, c = i % 2;
-        b.frame = CGRectMake(bx + c*(bw+gap), by + r*(28+gap), bw, 28);
+        b.frame = CGRectMake(bx + c*(bw+gap), by + r*(27+gap), bw, 27);
     }
+    CGFloat clearY = by + 2*(27+gap) + 6;
+    UIView* clearFav = [self.scroll viewWithTag:70];
+    clearFav.frame = CGRectMake(bx, clearY, colW, 27);
 
-    CGFloat contentH = MAX(leftBottom, by + 2*(28+gap)) + 60;
+    CGFloat contentH = MAX(leftBottom, clearY + 27) + 60;
     self.scroll.contentSize = CGSizeMake(w, contentH);
 }
 @end
 
 // ===========================================================================
-// 12. Toast
+// 8. 根控制器
 // ===========================================================================
-@implementation H5GGNativeToast
-+ (void)show:(NSString*)text {
-    H5GGOnMain(^{
-        UIWindow* host = H5GGAlertHostWindow();
-        if (!host) return;
-        // 复用同一个 toast，避免叠加
-        for (UIView* v in host.subviews) {
-            if ([v isKindOfClass:[H5GGNativeToast class]]) [v removeFromSuperview];
-        }
-        H5GGNativeToast* toast = [[H5GGNativeToast alloc] init];
-        toast.backgroundColor = [[H5GGTheme card] colorWithAlphaComponent:0.96];
-        toast.layer.cornerRadius = 11;
-        toast.layer.borderWidth = 0.6;
-        toast.layer.borderColor = [[H5GGTheme accent2] colorWithAlphaComponent:0.5].CGColor;
-        toast.userInteractionEnabled = NO;
-        UILabel* l = H5GGLbl(text, 11, NO, [H5GGTheme text]);
-        l.textAlignment = NSTextAlignmentCenter;
-        l.tag = 1;
-        [toast addSubview:l];
-        CGFloat maxW = host.bounds.size.width - 50;
-        CGSize sz = [l sizeThatFits:CGSizeMake(maxW - 20, CGFLOAT_MAX)];
-        CGFloat tw = MIN(maxW, sz.width + 20), th = sz.height + 16;
-        [host addSubview:toast];
-        toast.frame = CGRectMake((host.bounds.size.width - tw)/2,
-                                 host.bounds.size.height - th - 70, tw, th);
-        l.frame = CGRectMake(10, 8, tw - 20, th - 16);
-        toast.alpha = 0;
-        toast.transform = CGAffineTransformMakeScale(0.94, 0.94);
-        [UIView animateWithDuration:0.16 animations:^{
-            toast.alpha = 1; toast.transform = CGAffineTransformIdentity;
-        } completion:^(BOOL f) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.22 animations:^{ toast.alpha = 0; }
-                                 completion:^(BOOL f2){ [toast removeFromSuperview]; }];
-            });
-        }];
-    });
-}
-@end
-
-// ===========================================================================
-// 13. 根控制器（自适应：竖屏底部胶囊 / 横屏左侧导轨）
-// ===========================================================================
-@interface H5GGTabBarController : FloatController
+@interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>
 @property (nonatomic, strong) H5GGGlassTabBar* tabBar;
 @property (nonatomic, strong) UIView* header;
-@property (nonatomic, strong) UIVisualEffectView* headerGlass;
-@property (nonatomic, strong) UIView* headerShell;
+@property (nonatomic, strong) H5GGGlassView* headerGlass;
+@property (nonatomic, strong) H5GGAuroraView* aurora;
 @property (nonatomic, strong) NSArray<H5GGPageVC*>* pages;
 @property (nonatomic, assign) NSInteger currentTab;
 @property (nonatomic, assign) BOOL switching;
 @property (nonatomic, strong) UIView* panel;
+@property (nonatomic, strong) H5GGPointerPanel* pointerPanel;
+@property (nonatomic, strong) UILabel* headTitle;
 - (void)switchToTab:(NSNumber*)idx;
 - (void)refreshAll;
 @end
@@ -1255,55 +1234,62 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor clearColor];
+    gMemNav = self;
 
+    // 面板：圆角 + 阴影（内容由极光层提供）
     UIView* panel = [[UIView alloc] initWithFrame:CGRectZero];
     panel.backgroundColor = [H5GGTheme bg];
     panel.layer.cornerRadius = 14;
     panel.layer.masksToBounds = YES;
-    panel.layer.borderWidth = 0.6;
-    panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    panel.layer.borderWidth = 0.8;
+    panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     [self.view addSubview:panel];
     self.panel = panel;
     gNativePanel = panel;
 
-    // 顶栏
+    // 极光背景（玻璃的折射内容）
+    self.aurora = [[H5GGAuroraView alloc] initWithFrame:panel.bounds];
+    self.aurora.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [panel addSubview:self.aurora];
+
+    // 顶栏（玻璃）
     UIView* header = [[UIView alloc] init];
     header.backgroundColor = [UIColor clearColor];
     [panel addSubview:header];
     self.header = header;
 
-    UIVisualEffectView* hg = nil;
-    UIView* hshell = H5GGMakeGlassContainer(NO, 10, &hg);
-    hshell.layer.shadowOpacity = 0.0;
-    [header addSubview:hshell];
-    self.headerShell = hshell;
-    self.headerGlass = hg;
+    self.headerGlass = [[H5GGGlassView alloc] initWithFrame:header.bounds];
+    self.headerGlass.cornerRadius = 9;
+    self.headerGlass.showShadow = NO;
+    [header addSubview:self.headerGlass];
 
-    UILabel* title = H5GGLbl(@"H5GG Workbench", 12, YES, [H5GGTheme accent2]);
-    title.tag = 1; [hg.contentView addSubview:title];
+    self.headTitle = H5GGLbl(@"H5GG Workbench", 11.5, YES, [H5GGTheme text]);
+    self.headTitle.tag = 1;
+    [self.headerGlass.effectView.contentView addSubview:self.headTitle];
 
     NSArray* ctlSpecs = @[@"─", @"▢", @"✕"];
     for (int i = 0; i < 3; i++) {
-        UIButton* b = H5GGBtn(ctlSpecs[i], [UIColor colorWithWhite:1.0 alpha:0.08], 22);
+        UIButton* b = H5GGBtn(ctlSpecs[i], [UIColor colorWithWhite:1.0 alpha:0.10], 20);
         [b setTitleColor:[H5GGTheme text] forState:UIControlStateNormal];
-        b.titleLabel.font = [H5GGTheme font:13 bold:YES];
+        b.titleLabel.font = [H5GGTheme font:12 bold:YES];
         b.tag = 300 + i;
         [b addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
-        [hg.contentView addSubview:b];
+        [self.headerGlass.effectView.contentView addSubview:b];
     }
 
     UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panPanel:)];
     pan.maximumNumberOfTouches = 1;
     [header addGestureRecognizer:pan];
 
-    // 分页
+    // 页面
     H5GGHomeVC* home = [[H5GGHomeVC alloc] init];
     H5GGSearchVC* search = [[H5GGSearchVC alloc] init];
+    H5GGMemoryVC* memory = [[H5GGMemoryVC alloc] init];
     H5GGScriptVC* script = [[H5GGScriptVC alloc] init];
     H5GGBridgeVC* bridge = [[H5GGBridgeVC alloc] init];
     H5GGConsoleVC* console = [[H5GGConsoleVC alloc] init];
     H5GGSettingsVC* settings = [[H5GGSettingsVC alloc] init];
-    self.pages = @[home, search, script, bridge, console, settings];
+    self.pages = @[home, search, memory, script, bridge, console, settings];
     for (H5GGPageVC* p in self.pages) {
         p.owner = self;
         [self addChildViewController:p];
@@ -1312,8 +1298,8 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     }
 
     // 玻璃 TabBar
-    self.tabBar = [[H5GGGlassTabBar alloc] initWithTitles:@[@"主页",@"搜索",@"脚本",@"桥接",@"控制台",@"设置"]
-                                                   icons:@[@"house.fill",@"magnifyingglass",
+    self.tabBar = [[H5GGGlassTabBar alloc] initWithTitles:@[@"主页",@"搜索",@"内存",@"脚本",@"桥接",@"控制台",@"设置"]
+                                                   icons:@[@"house.fill",@"magnifyingglass",@"memorychip",
                                                            @"chevron.left.forwardslash.chevron.right",
                                                            @"link.circle.fill",@"terminal.fill",@"gearshape.fill"]];
     __weak H5GGTabBarController* weakSelf = self;
@@ -1325,6 +1311,12 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     [panel addSubview:self.tabBar];
 
     [self showTab:0];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onFavChanged) name:@"H5GGFavoritesChanged" object:nil];
+}
+
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)onFavChanged {
+    [(H5GGSettingsVC*)self.pages[6] refresh];
 }
 
 - (void)headerAction:(UIButton*)b {
@@ -1369,8 +1361,39 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 - (void)refreshAll {
     for (H5GGPageVC* p in self.pages) [p refresh];
     if (self.panel) self.panel.backgroundColor = [H5GGTheme bg];
+    self.aurora.backgroundColor = [H5GGTheme bg];
+    self.headTitle.textColor = [H5GGTheme text];
     [self.tabBar updateStyles];
     [self.view setNeedsLayout];
+}
+
+#pragma mark - H5GGMemoryNavigator
+- (void)jumpToMemoryAddress:(NSString*)address type:(NSString*)type {
+    if (!address.length) return;
+    [self showTab:2];
+    H5GGMemoryVC* mem = (H5GGMemoryVC*)self.pages[2];
+    [mem jumpToAddress:address type:type];
+}
+
+- (void)openFavoritesTab {
+    [self showTab:1];
+    H5GGSearchVC* s = (H5GGSearchVC*)self.pages[1];
+    s.segment.selectedSegmentIndex = 1;
+    [s segmentChanged];
+}
+
+- (void)openPointerScan:(NSString*)address type:(NSString*)type {
+    if (!address.length) return;
+    if (!self.pointerPanel) {
+        H5GGPointerPanel* p = [[H5GGPointerPanel alloc] initWithFrame:self.panel.bounds];
+        __weak H5GGTabBarController* ws = self;
+        p.onClose = ^{ ws.pointerPanel = nil; };
+        self.pointerPanel = p;
+        [self.panel addSubview:p];
+    }
+    [self.pointerPanel configureForAddress:address type:type];
+    [self.panel bringSubviewToFront:self.pointerPanel];
+    [self.pointerPanel layoutInBounds:self.panel.bounds];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1386,45 +1409,43 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     BOOL land = pw > ph;
     self.tabBar.vertical = land;
 
-    CGFloat headerH = 32;
+    CGFloat headerH = 28;
     self.header.frame = CGRectMake(6, 4, pw - 12, headerH);
-    self.headerShell.frame = self.header.bounds;
-    self.headerGlass.frame = self.headerShell.bounds;
-
-    UIView* title = [self.headerGlass.contentView viewWithTag:1];
-    title.frame = CGRectMake(10, (headerH - 16)/2, pw - 130, 16);
+    self.headerGlass.frame = self.header.bounds;
+    self.headTitle.frame = CGRectMake(9, 0, pw - 120, headerH);
     for (int i = 0; i < 3; i++) {
-        UIView* b = [self.headerGlass.contentView viewWithTag:300 + i];
-        b.frame = CGRectMake(self.header.bounds.size.width - 28 - (2 - i) * 28, (headerH - 22)/2, 24, 22);
+        UIView* b = [self.headerGlass.effectView.contentView viewWithTag:300 + i];
+        b.frame = CGRectMake(self.header.bounds.size.width - 26 - (2 - i) * 26, (headerH - 20)/2, 24, 20);
     }
 
+    CGFloat top = headerH + 8;
     if (land) {
-        CGFloat railW = 56;
-        self.tabBar.frame = CGRectMake(5, headerH + 8, railW, ph - headerH - 16);
+        CGFloat railW = 52;
+        self.tabBar.frame = CGRectMake(4, top, railW, ph - top - 6);
         for (H5GGPageVC* p in self.pages) {
-            p.view.frame = CGRectMake(railW + 8, headerH + 6, pw - railW - 14, ph - headerH - 12);
-            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, 8, 0);
+            p.view.frame = CGRectMake(railW + 4, top, pw - railW - 8, ph - top - 4);
+            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, 6, 0);
         }
     } else {
-        CGFloat tabH = 48;
-        self.tabBar.frame = CGRectMake(8, ph - tabH - 6, pw - 16, tabH);
+        CGFloat tabH = 46;
+        self.tabBar.frame = CGRectMake(7, ph - tabH - 5, pw - 14, tabH);
         for (H5GGPageVC* p in self.pages) {
-            p.view.frame = CGRectMake(0, headerH + 6, pw, ph - headerH - 6);
-            // 底部留出浮动胶囊的高度，避免最后一行控件被遮住
-            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, tabH + 12, 0);
+            p.view.frame = CGRectMake(0, top, pw, ph - top);
+            // 内容穿过 Tab 之下，玻璃才有东西可折射
+            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, tabH + 10, 0);
         }
     }
 
-    CALayer* hl = nil;
-    for (CALayer* l in self.headerGlass.contentView.layer.sublayers)
-        if ([l.name isEqualToString:@"h5ggGlassHL"]) { hl = l; break; }
-    if (hl) hl.frame = CGRectMake(0, 0, self.header.bounds.size.width, headerH);
+    if (self.pointerPanel) {
+        [self.panel bringSubviewToFront:self.pointerPanel];
+        [self.pointerPanel layoutInBounds:self.panel.bounds];
+    }
 }
 
 @end
 
 // ===========================================================================
-// 14. 安装入口
+// 9. 安装入口
 // ===========================================================================
 static H5GGTabBarController* gTabController = nil;
 
@@ -1439,12 +1460,15 @@ static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
     gNativePanel = rootVC.panel;
     if (PGVSharedData) PGVSharedData->floatMenuRect = rootVC.panel.frame;
 
-    // 控制台输出重定向到内嵌控制台（主线程）
-    H5GGConsoleVC* cv = (H5GGConsoleVC*)rootVC.pages[4];
+    // 控制台输出重定向（主线程）+ 缓存在引擎里供 HTML IDE 轮询
+    H5GGConsoleVC* cv = (H5GGConsoleVC*)rootVC.pages[5];
     if (cv.console && h5gg.luaEngine) {
         __weak H5GGLuaConsoleView* wc = cv.console;
         h5gg.luaEngine.outputHandler = ^(NSString* line) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [wc appendLine:line isError:NO]; });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [wc appendLine:line isError:NO];
+                [h5gg appendLuaOutput:line];
+            });
         };
     }
 }
