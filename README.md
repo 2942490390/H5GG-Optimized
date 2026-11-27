@@ -10,6 +10,17 @@ the Lua-executor technique found in reverse-engineered distribution dylibs.
 
 > Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `10.0.0-studio`
 
+## Download
+
+Latest: **[v10.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v10.0.0-studio)**
+
+| File | Size | Note |
+|---|---|---|
+| [`com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v10.0.0-studio/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb) | 767 KB | full package — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v10.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+
+MD5 `H5GG.dylib`: `96dd432611d79c452205e0aa9f888e71` · full source: [source zip](https://github.com/2942490390/H5GG-Optimized/archive/refs/tags/v10.0.0-studio.zip)
+
 ---
 
 ## What's new in v10
