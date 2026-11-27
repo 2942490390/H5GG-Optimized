@@ -1,0 +1,26 @@
+
+*.i64
+.DS_Store
+.theos
+/AppDelegate.h
+/AppDelegate.m
+/Assets.xcassets
+/Base.lproj
+/bg.PNG
+/h5gg.entitlements
+/Info.plist
+/main.m
+/SceneDelegate.h
+/SceneDelegate.m
+/test.js
+/ViewController.h
+/ViewController.mm
+/viewdebug.m
+/pluginDemo/h5frida15.1.24/libfrida-core-15.1.24.a
+
+# 超大 frida 二进制演示文件（非项目代码，避免 GitHub 推送中断）
+pluginDemo/h5frida15.1.24/*.dylib
+pluginDemo/h5frida15.1.24/*.zip
+pluginDemo/h5frida15.1.24/*.a
+examples-h5frida/**/*.dylib
+examples-h5frida/**/*.deb

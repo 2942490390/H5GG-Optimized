@@ -1,0 +1,71 @@
+//
+//  LuaBridge.h
+//  H5GG 宿主 Lua 桥接器 (Host Lua Bridge)
+//
+//  原理来源：对 Sky Lua Console dylib 的反汇编分析（详见 LUA_BRIDGE_ANALYSIS.md）
+//  与 gglua.mm 的「内嵌 Lua 5.3.6 引擎」不同，本模块复刻的是另一套机制：
+//    1) 不自带 Lua VM，而是定位宿主进程内已存在的 lua_State；
+//    2) 解析宿主内嵌 Lua 引擎的 C API 函数指针（dlsym 或 profile 偏移）；
+//    3) 直接在该 lua_State 上 loadstring + pcall 执行脚本；
+//    4) 配套事件 helper 脚本（StartEvent/StopEvent/SetEventColor）。
+//
+//  注意：直接调用宿主 lua_* 函数要求 H5GG 注入在目标进程内（同地址空间）。
+//        跨进程模式下仅支持内存读写探测，函数执行会被拒绝并返回错误。
+//
+
+#ifndef LuaBridge_h
+#define LuaBridge_h
+
+#import <Foundation/Foundation.h>
+#include <mach/mach.h>
+
+@interface H5GGLuaBridge : NSObject
+
++ (instancetype)sharedBridge;
+
+// --- 目标进程配置 ---
+// port 为 MACH_PORT_NULL 或 mach_task_self() 时表示当前进程（注入模式）
+- (void)setTargetPort:(mach_port_t)port pid:(pid_t)pid;
+
+// --- 函数解析配置 ---
+// 使用内置 profile（"sky-7.9" / "generic"），返回是否加载成功
+- (BOOL)useProfile:(NSString*)name;
+// 自定义偏移字典，键: gettop/settop/getglobal/tolstring/type/loadstring/pcallk/tonumber/
+//   pushnumber/pushstring/gettable/pop + imageIndex/baseOffset（均为相对 image header 的偏移）
+- (BOOL)setOffsets:(NSDictionary*)offsets;
+// 从 dyld 已加载 image 中通过 dlsym(RTLD_DEFAULT) 查找导出的 lua_* 符号
+- (int)discoverFunctionsViaDlsym;
+
+// --- lua_State 定位 ---
+// 扫描目标进程内存，返回找到的候选数量（最多 maxStates 个）
+- (int)scanForLuaStates:(int)maxStates;
+// 手动指定 lua_State 地址（0 表示清除）
+- (BOOL)setLuaState:(uint64_t)address;
+// 用 game 全局检测当前 state 是否为游戏主状态
+- (BOOL)validateCurrentState;
+// 返回状态字典（state 地址、函数指针、是否已就绪、profile、错误）
+- (NSDictionary*)status;
+
+// --- 脚本执行 ---
+// 在当前 lua_State 上执行代码，返回错误字符串（空串表示成功）
+- (NSString*)executeCode:(NSString*)code;
+// 异步执行（在目标进程主线程/runloop 上执行；注入模式有效）
+- (void)executeCodeAsync:(NSString*)code completion:(void (^)(NSString* error))completion;
+// 读取全局变量（返回 NSNumber/NSString/NSNull）
+- (id)getGlobal:(NSString*)name;
+// 调用全局函数（args 支持 NSNumber/NSString/NSNull），返回执行错误（空串为成功）
+- (NSString*)callFunction:(NSString*)name args:(NSArray*)args;
+
+// --- 事件 helper 脚本 ---
+// 注入 StartEvent/StopEvent/SetEventColor 等 helper（返回错误，空串为成功）
+- (NSString*)installHelpers;
+- (NSString*)startEvent:(NSString*)name;
+- (NSString*)stopEvent:(NSString*)eventExpr;
+- (NSString*)setEventColor:(NSString*)eventExpr red:(double)r green:(double)g blue:(double)b alpha:(double)a;
+
+// --- 复位 ---
+- (void)reset;
+
+@end
+
+#endif /* LuaBridge_h */

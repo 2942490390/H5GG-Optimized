@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<!--
+  Sky 事件充能控制台 —— 专门演示执行「宿主游戏 Lua 脚本」
+  e = game:eventBarn():AddEventByMetaName("AvatarChargeEnergy")
+  e:addAmount(...) / e:duration(...) / e:chargeBreath(...) / e:Start(0)
+
+  重要：
+  1) game 是宿主游戏(光·遇)自己的 Lua 全局，必须用 h5gg.luaBridgeExec 在
+     游戏 lua_State 中执行；不能用 doLuaString/gg.*（那是独立 Lua 引擎，没有 game）。
+  2) H5GG 必须注入在游戏进程内（同地址空间），跨进程执行会返回错误。
+  3) luaBridgeExec 每次调用是独立 chunk，local 变量不跨调用保留；
+     分步操作请用全局 _G.__e（本页「分步模式」已处理）。
+-->
+<html>
+<head>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no" />
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+  <title>Sky Event Console</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin:0; padding:12px; background:#0d1117; color:#e6edf3;
+           font-family:-apple-system,sans-serif; font-size:14px; }
+    h2 { color:#58a6ff; font-size:16px; margin:0 0 4px; }
+    .tip { color:#8b949e; font-size:11px; margin-bottom:10px; line-height:1.5; }
+    .row { display:flex; gap:6px; margin-bottom:7px; flex-wrap:wrap; align-items:center; }
+    button { background:#21262d; color:#e6edf3; border:1px solid #30363d;
+             border-radius:6px; padding:7px 11px; font-size:13px; }
+    button:active { background:#1f6feb; }
+    button.primary { background:#238636; border-color:#2ea043; }
+    input { background:#0d1117; color:#e6edf3; border:1px solid #30363d;
+            border-radius:6px; padding:7px; font-size:13px; width:150px; }
+    label { color:#8b949e; font-size:12px; }
+    #status { font-size:12px; color:#8b949e; margin-bottom:8px; }
+    #log { background:#010409; border:1px solid #30363d; border-radius:6px;
+           padding:8px; height:220px; overflow:auto; font-family:monospace;
+           font-size:12px; white-space:pre-wrap; line-height:1.5; }
+    .ok{color:#3fb950} .err{color:#f85149} .info{color:#58a6ff}
+  </style>
+</head>
+<body>
+  <h2>Sky 事件充能控制台</h2>
+  <div class="tip">
+    前置：① luaBridgeInit ② luaBridgeScan+SetState+Validate 为 true ③ H5GG 注入在游戏进程内。<br>
+    game 是游戏自己的 Lua 全局，本页脚本走 luaBridgeExec（宿主 lua_State）。
+  </div>
+  <div id="status">状态：未初始化</div>
+
+  <div class="row">
+    <button onclick="doInit()">① 初始化</button>
+    <input id="stateAddr" placeholder="lua_State 地址 0x..." />
+    <button onclick="doSetState()">② 设置地址</button>
+    <button onclick="doScanValidate()">扫描+校验</button>
+  </div>
+  <div class="row">
+    <label>事件名</label><input id="eventName" value="AvatarChargeEnergy" />
+    <label>amount</label><input id="amount" value="1.0" style="width:60px" />
+    <label>duration</label><input id="duration" value="1.0" style="width:60px" />
+    <label>breath</label><input id="breath" value="true" style="width:60px" />
+  </div>
+  <div class="row">
+    <button class="primary" onclick="runOnce()">▶ 一次性执行（推荐，local e）</button>
+    <button onclick="runStepCreate()">分步① 创建事件(存全局)</button>
+    <button onclick="runStepApply()">分步② 设置属性+Start</button>
+  </div>
+  <div id="log"></div>
+
+<script>
+  function log(m, c){ var el=document.getElementById('log'); var d=document.createElement('div');
+    d.className=c||''; d.textContent='['+new Date().toLocaleTimeString()+'] '+m;
+    el.appendChild(d); el.scrollTop=el.scrollHeight; }
+  function exec(label, code){
+    try {
+      var err = h5gg.luaBridgeExec(code);
+      if (!err) { log(label+' ✓', 'ok'); return true; }
+      log(label+' ✗ '+err, 'err'); return false;
+    } catch(e){ log(label+' 异常: '+(e&&e.message||e), 'err'); return false; }
+  }
+  function refresh(){
+    try { var s=h5gg.luaBridgeStatus();
+      document.getElementById('status').textContent =
+        'profile='+(s.profile||'-')+' | 就绪='+(s.functionsReady?'是':'否')+
+        ' | 跨进程='+(s.inProcess?'否':'是')+' | 错误='+(s.error||'无');
+    } catch(e){ log('status 异常: '+e,'err'); }
+  }
+  function q(s){ return "'"+String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'"; }
+  function num(v){ var n=parseFloat(v); return isFinite(n)?String(n):'1.0'; }
+  function bool(v){ return String(v).toLowerCase()==='true'?'true':'false'; }
+
+  function doInit(){
+    try { var ok=h5gg.luaBridgeInit('sky-7.9'); var found=h5gg.luaBridgeDlsym();
+      log('初始化='+ok+' dlsym发现='+found,'info');
+    } catch(e){ log('init 异常: '+e,'err'); }
+    refresh();
+  }
+  function doSetState(){
+    var a=document.getElementById('stateAddr').value.trim();
+    if(!/^(0x[0-9a-fA-F]+|[0-9]+)$/.test(a)){ log('地址格式非法: '+a,'err'); return; }
+    try { log('setState='+h5gg.luaBridgeSetState(a),'info'); }
+    catch(e){ log('setState 异常: '+e,'err'); }
+    refresh();
+  }
+  function doScanValidate(){
+    try { var n=h5gg.luaBridgeScan(16); var v=h5gg.luaBridgeValidate();
+      log('候选='+n+' validate='+v, v?'ok':'err');
+    } catch(e){ log('scan 异常: '+e,'err'); }
+    refresh();
+  }
+
+  // 一次性执行：local e 在同一 chunk 内有效（推荐）
+  function runOnce(){
+    var name=document.getElementById('eventName').value.trim();
+    if(!name){ log('事件名为空','err'); return; }
+    var code =
+      'local e = game:eventBarn():AddEventByMetaName('+q(name)+')\n'+
+      'e:addAmount('+num(document.getElementById('amount').value)+')\n'+
+      'e:duration('+num(document.getElementById('duration').value)+')\n'+
+      'e:chargeBreath('+bool(document.getElementById('breath').value)+')\n'+
+      'e:Start(0)';
+    log('--- 一次性脚本 ---\n'+code,'info');
+    exec('一次性执行', code);
+  }
+
+  // 分步①：把事件对象存到全局 _G.__e，避免 local 跨 chunk 丢失
+  function runStepCreate(){
+    var name=document.getElementById('eventName').value.trim();
+    if(!name){ log('事件名为空','err'); return; }
+    exec('创建事件', '_G.__e = game:eventBarn():AddEventByMetaName('+q(name)+')');
+  }
+  // 分步②：复用全局 __e
+  function runStepApply(){
+    var code='if not __e then error("请先执行分步①创建事件") end\n'+
+      '__e:addAmount('+num(document.getElementById('amount').value)+')\n'+
+      '__e:duration('+num(document.getElementById('duration').value)+')\n'+
+      '__e:chargeBreath('+bool(document.getElementById('breath').value)+')\n'+
+      '__e:Start(0)';
+    exec('设置属性+Start', code);
+  }
+
+  log('Sky 事件控制台已加载。','info'); refresh();
+</script>
+</body>
+</html>

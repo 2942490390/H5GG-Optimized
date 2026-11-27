@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>H5GG Native UI Workbench Demo</title>
+<style>
+  *{box-sizing:border-box;-webkit-touch-callout:none;-webkit-user-select:none}
+  body{margin:0;background:linear-gradient(160deg,#12141c,#0b0d12);color:#e8eaf0;font:13px -apple-system,sans-serif;padding:14px}
+  h2{margin:0 0 4px;color:#21d4ed;font-size:16px}
+  p.sub{margin:0 0 12px;color:#9ba3b4;font-size:11px}
+  .card{background:#1a1e29;border:1px solid #2a2f3d;border-radius:12px;padding:12px;margin-bottom:12px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+  button{flex:1;min-width:96px;border:0;border-radius:9px;padding:10px;color:#fff;font-weight:bold;font-size:12px}
+  .p{bg:none}.p{background:#7a5cf5}.c{background:#21d4ed}.g{background:#2fbf71}.d{background:#444b5e}
+  input{flex:1;min-width:90px;background:#252a37;border:1px solid #343b4d;color:#fff;border-radius:8px;padding:8px;font-size:13px}
+  #log{background:#0e1017;border-radius:8px;padding:10px;height:130px;overflow:auto;font:11px Menlo,monospace;white-space:pre-wrap}
+  .a2{color:#21d4ed}.dim{color:#7c8496}
+</style>
+</head>
+<body>
+<h2>H5GG Native UI · Workbench</h2>
+<p class="sub">在"脚本"Tab 内运行本页，可从 JS 驱动原生工作台的窗口与控制台。</p>
+
+<div class="card">
+  <div class="a2" style="font-weight:bold;margin-bottom:6px">窗口控制</div>
+  <div class="row">
+    <button class="p" onclick="scale(50)">50%</button>
+    <button class="p" onclick="scale(75)">75%</button>
+    <button class="p" onclick="scale(100)">100%</button>
+  </div>
+  <div class="row">
+    <button class="c" onclick="full(true)">全屏</button>
+    <button class="c" onclick="full(false)">退出全屏</button>
+    <button class="d" onclick="resetWin()">复位</button>
+  </div>
+  <div class="row"><input id="info" value=""></div>
+  <div class="row"><button class="d" onclick="query()">查询窗口信息</button></div>
+</div>
+
+<div class="card">
+  <div class="a2" style="font-weight:bold;margin-bottom:6px">原生 Lua 控制台</div>
+  <div class="row">
+    <button class="g" onclick="h5gg.showLuaConsole()">打开控制台</button>
+    <button class="d" onclick="h5gg.hideLuaConsole()">关闭控制台</button>
+  </div>
+  <div class="row"><input id="code" value="print('hello from native console')"></div>
+  <div class="row"><button class="p" onclick="run()">执行 Lua</button></div>
+</div>
+
+<div class="card">
+  <div class="a2" style="font-weight:bold;margin-bottom:6px">gglua 引擎</div>
+  <div class="row">
+    <button class="p" onclick="doLua()">doLuaString</button>
+    <button class="d" onclick="hook()">hookLua 示例</button>
+  </div>
+</div>
+
+<div id="log">// log…\n</div>
+
+<script>
+function L(s){ document.getElementById('log').textContent += s + '\n'; }
+function scale(n){ h5gg.setWindowScale(n); L('setWindowScale('+n+')'); }
+function full(b){ h5gg.setWindowFullscreen(b); L('setWindowFullscreen('+b+')'); }
+function resetWin(){ h5gg.resetWindow(); L('resetWindow()'); }
+function query(){ L('getWindowRect = '+JSON.stringify(h5gg.getWindowRect())); }
+function run(){ L('luaConsoleExec => '+h5gg.luaConsoleExec(document.getElementById('code').value)); }
+function doLua(){
+  var ok = h5gg.doLuaString("print('gg.version=' .. gg.version())");
+  L('doLuaString ok='+ok+' err='+h5gg.luaLastError());
+}
+function hook(){
+  var ok = h5gg.hookLua('testHook', function(a,b){ L('Lua called JS testHook '+a+' '+b); });
+  L('hookLua ok='+ok);
+}
+query();
+</script>
+</body>
+</html>

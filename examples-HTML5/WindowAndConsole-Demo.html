@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>H5GG 窗口 & Lua 控制台 Demo</title>
+<style>
+  * { box-sizing: border-box; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  body { margin:0; padding:8px; font-family: -apple-system, sans-serif; background:#111; color:#eee; font-size:13px; }
+  h3 { margin:6px 0; color:#5f5; font-size:14px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+  button { flex:1; min-width:70px; padding:8px 4px; background:#2a7; color:#fff; border:0; border-radius:5px; font-size:12px; }
+  button.alt { background:#48a; }
+  button.warn { background:#a54; }
+  .info { background:#000; color:#8f8; padding:8px; border-radius:5px; font-family:Menlo,monospace; font-size:11px; white-space:pre-wrap; }
+  .slider { width:100%; }
+</style>
+</head>
+<body>
+<h3>窗口大小 / 全屏 / 缩放</h3>
+<div class="row">
+  <button onclick="scale(40)">40%</button>
+  <button onclick="scale(60)">60%</button>
+  <button onclick="scale(80)">80%</button>
+  <button onclick="scale(100)">100%</button>
+</div>
+<div class="row">
+  <button class="alt" onclick="h5gg.setWindowFullscreen(true)">全屏</button>
+  <button class="alt" onclick="h5gg.setWindowFullscreen(false)">退出全屏</button>
+  <button class="warn" onclick="h5gg.resetWindow()">复位</button>
+</div>
+<div class="row"><button class="alt" onclick="showRect()">查询窗口矩形</button></div>
+<input class="slider" type="range" min="20" max="100" value="60" onchange="scale(this.value)">
+
+<h3>原生 Lua 调试控制台（dylib 内）</h3>
+<div class="row">
+  <button onclick="h5gg.showLuaConsole()">打开 Lua 控制台</button>
+  <button class="alt" onclick="h5gg.hideLuaConsole()">关闭控制台</button>
+</div>
+<div class="row">
+  <button class="alt" onclick="quick('print(1+1)')">执行 print(1+1)</button>
+  <button class="alt" onclick="quick('print(gg.version())')">gg 版本</button>
+</div>
+
+<div class="info" id="out">就绪。缩放滑块可实时调整窗口；横屏后自动重排。</div>
+
+<script>
+function scale(v){ try { h5gg.setWindowScale(parseInt(v)); log('缩放=' + v + '%'); } catch(e){ log('ERR '+e); } }
+function showRect(){ try { log(JSON.stringify(h5gg.getWindowRect())); } catch(e){ log('ERR '+e); } }
+function quick(code){ try { var r = h5gg.luaConsoleExec(code); log(code + ' => ' + (r||'成功')); } catch(e){ log('ERR '+e); } }
+function log(s){ document.getElementById('out').textContent += '\n' + s; }
+</script>
+</body>
+</html>

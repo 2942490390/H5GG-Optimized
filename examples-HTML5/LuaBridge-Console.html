@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<!--
+  H5GG 宿主 Lua 桥接器控制台示例 (HTML5 UI)
+
+  演示如何在 HTML 页面里通过 h5gg.luaBridge* API 操作宿主游戏的 Lua 环境，
+  并通过「防御式调用 + 错误日志区」优雅处理所有异常传参/桥接错误，
+  保证任何误操作都不会中断页面脚本或导致 dylib 崩溃。
+
+  用法：h5gg.loadUrl 或通过菜单加载本文件；需注入到目标游戏进程内才可执行。
+-->
+<html>
+<head>
+  <title>H5GG Lua Bridge Console</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no" />
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+  <style>
+    * { box-sizing: border-box; }
+    body { margin:0; padding:12px; font-family: -apple-system, sans-serif;
+           background:#111; color:#e8e8e8; font-size:14px; }
+    h2 { font-size:16px; margin:0 0 10px; color:#5ec8ff; }
+    .row { display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
+    button { background:#2a2a2a; color:#e8e8e8; border:1px solid #444;
+             border-radius:6px; padding:7px 12px; font-size:13px; }
+    button:active { background:#3a6ea5; }
+    input, textarea { flex:1; min-width:120px; background:#1e1e1e; color:#e8e8e8;
+             border:1px solid #444; border-radius:6px; padding:7px; font-size:13px; }
+    textarea { width:100%; height:90px; resize:vertical; font-family: monospace; }
+    #log { background:#000; border:1px solid #333; border-radius:6px; padding:8px;
+           height:200px; overflow:auto; font-family: monospace; font-size:12px;
+           white-space: pre-wrap; line-height:1.5; }
+    .ok { color:#6fdc6f; } .err { color:#ff7676; } .info { color:#8ab4f8; }
+    .status { font-size:12px; color:#aaa; margin-bottom:8px; }
+  </style>
+</head>
+<body>
+  <h2>H5GG · 宿主 Lua 桥接控制台</h2>
+  <div class="status" id="status">状态：未初始化</div>
+
+  <div class="row">
+    <button onclick="doInit()">1. 初始化</button>
+    <button onclick="doScan()">2. 扫描 lua_State</button>
+    <button onclick="doValidate()">3. 校验主状态</button>
+    <button onclick="doDlsym()">dlsym 发现</button>
+  </div>
+  <div class="row">
+    <input id="stateAddr" placeholder="lua_State 地址，如 0x105A3C00" />
+    <button onclick="doSetState()">设置地址</button>
+  </div>
+  <div class="row">
+    <textarea id="code" placeholder="输入要在游戏 Lua 环境执行的代码，例如：print('hp='..tostring(game:getHP()))"></textarea>
+  </div>
+  <div class="row">
+    <button onclick="doExec()">执行代码 (同步)</button>
+    <button onclick="doExecAsync()">执行代码 (异步)</button>
+    <button onclick="doHelpers()">安装事件 helper</button>
+  </div>
+  <div class="row">
+    <input id="eventName" placeholder="事件名，如 AvatarChargeEnergy" />
+    <button onclick="doStartEvent()">启动事件</button>
+    <button onclick="doBadCalls()">异常传参测试</button>
+  </div>
+
+  <div id="log"></div>
+
+<script>
+  // ---------- 日志工具 ----------
+  function log(msg, cls) {
+    var el = document.getElementById('log');
+    var line = document.createElement('div');
+    line.className = cls || '';
+    line.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+    el.appendChild(line);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  // ---------- 防御式调用封装 ----------
+  // 桥接器「执行类」API 返回错误字符串：空串 = 成功。
+  // 统一封装，任何异常都被捕获并显示，绝不让异常冒泡中断页面脚本。
+  function callBridge(label, fn) {
+    try {
+      var err = fn();
+      if (!err) { log(label + ' ✓ 成功', 'ok'); return true; }
+      log(label + ' ✗ ' + err, 'err'); return false;
+    } catch (e) {
+      log(label + ' 异常: ' + (e && e.message ? e.message : e), 'err'); return false;
+    }
+  }
+
+  function refreshStatus() {
+    try {
+      var st = h5gg.luaBridgeStatus();
+      document.getElementById('status').textContent =
+        '状态：profile=' + (st.profile || '-') +
+        ' | 函数就绪=' + (st.functionsReady ? '是' : '否') +
+        ' | helper=' + (st.helpersInstalled ? '已装' : '未装') +
+        ' | 错误=' + (st.error || '无');
+    } catch (e) { log('refreshStatus 异常: ' + e, 'err'); }
+  }
+
+  // ---------- 操作 ----------
+  function doInit() {
+    callBridge('初始化', function() {
+      return h5gg.luaBridgeInit('sky-7.9') ? null : '初始化失败: ' + (h5gg.luaBridgeStatus().error || '未知');
+    });
+    refreshStatus();
+  }
+  function doScan() {
+    var n = h5gg.luaBridgeScan(16);
+    log('扫描到候选 lua_State: ' + n, 'info');
+    refreshStatus();
+  }
+  function doDlsym() {
+    log('dlsym 发现函数数: ' + h5gg.luaBridgeDlsym(), 'info');
+    refreshStatus();
+  }
+  function doSetState() {
+    var addr = document.getElementById('stateAddr').value.trim();
+    if (!/^(0x[0-9a-fA-F]+|[0-9]+)$/.test(addr)) {
+      log('地址格式非法: ' + addr, 'err'); return;
+    }
+    callBridge('设置地址', function() {
+      return h5gg.luaBridgeSetState(addr) ? null : '地址不符合 lua_State 特征';
+    });
+    refreshStatus();
+  }
+  function doValidate() {
+    log('validate = ' + h5gg.luaBridgeValidate(), 'info');
+    refreshStatus();
+  }
+  function doExec() {
+    var code = document.getElementById('code').value;
+    callBridge('执行代码', function() { return h5gg.luaBridgeExec(code); });
+  }
+  function doExecAsync() {
+    var code = document.getElementById('code').value;
+    try {
+      h5gg.luaBridgeExecAsync(code, function(err) {
+        log('异步执行: ' + (err ? '错误 ' + err : '成功'), err ? 'err' : 'ok');
+      });
+      log('异步任务已提交', 'info');
+    } catch (e) { log('异步调用异常: ' + e, 'err'); }
+  }
+  function doHelpers() {
+    callBridge('安装事件helper', function() { return h5gg.luaBridgeInstallHelpers(); });
+    refreshStatus();
+  }
+  function doStartEvent() {
+    var name = document.getElementById('eventName').value.trim();
+    if (!name) { log('事件名不能为空', 'err'); return; }
+    callBridge('启动事件', function() { return h5gg.luaBridgeStartEvent(name); });
+  }
+
+  // ---------- 异常传参防护演示 ----------
+  // 这些调用在旧版实现里会崩溃/抛错；新版安全返回错误结果。
+  function doBadCalls() {
+    log('--- 异常传参防护测试 ---', 'info');
+    try {
+      log('setState(null) => ' + h5gg.luaBridgeSetState(null), 'info');
+      log('setState("bad") => ' + h5gg.luaBridgeSetState('bad'), 'info');
+      log('setOffsets({gettop:null}) => ' + h5gg.luaBridgeSetOffsets({gettop:null}), 'info');
+      log('exec("") => ' + JSON.stringify(h5gg.luaBridgeExec('')), 'info');
+      log('exec(语法错误) => ' + h5gg.luaBridgeExec('this is +++ bad lua'), 'info');
+      log('call(nil) => ' + JSON.stringify(h5gg.luaBridgeCall(null, [])), 'info');
+      log('getGlobal(null) => ' + JSON.stringify(h5gg.luaBridgeGetGlobal(null)), 'info');
+      log('startEvent(null) => ' + JSON.stringify(h5gg.luaBridgeStartEvent(null)), 'info');
+    } catch (e) {
+      log('测试过程出现异常（不应发生）: ' + e, 'err');
+    }
+    log('--- 测试结束：页面脚本仍然存活 ---', 'ok');
+  }
+
+  log('LuaBridge 控制台已加载；请先初始化并注入目标游戏。', 'info');
+  refreshStatus();
+</script>
+</body>
+</html>

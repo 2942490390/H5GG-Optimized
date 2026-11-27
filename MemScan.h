@@ -1,0 +1,871 @@
+#ifndef JJ_Header_h
+#define JJ_Header_h
+
+//
+//  MemScan.h  —— H5GG 内存搜索引擎（优化版 / Optimized）
+//
+//  优化要点 (相对于 H5GG v7.9 上游版本):
+//   1) loadRegion 不再逐页 vm_read_overwrite 探测 + 整块 vm_remap，
+//      改为「先整块 remap，失败则使用可复用分块缓冲区」的 RegionAccessor，
+//      消除大区域扫描时的内存峰值（jetsam 崩溃主因）。
+//   2) ScanData 用 memcpy 读取，避免未对齐访问/严格别名导致的未定义行为，
+//      并让编译器自动向量化。
+//   3) 结果集改为排序 vector（连续内存），替代每节点一次堆分配的 std::map，
+//      getResults/getValues 从 O(n log n)+n 次分配降为 O(n) 零额外分配。
+//   4) 搜索、邻近搜索加入结果上限与内存预算，超过阈值安全停止而非 OOM 崩溃。
+//   5) JJWriteMemory 增加页保护缓存，setValue 高频写入不再反复调用 mach_vm_region。
+//   6) 移除热路径上的 NSLog（原版 getValue 每次调用都打印，严重拖慢锁值脚本）。
+//
+//  必须使用 -fvisibility=hidden 编译，否则符号冲突容易崩溃（与原版相同）。
+//
+
+#pragma GCC diagnostic ignored "-Wdeprecated-register"
+
+// 发布版关闭调试日志。需要调试时定义 JJ_DEBUG_LOG=1
+#ifndef JJ_DEBUG_LOG
+#define JJLog(...) do {} while (0)
+#define JJScanLog(...) do {} while (0)
+#else
+#define JJLog(...) NSLog(__VA_ARGS__)
+#define JJScanLog(...) NSLog(__VA_ARGS__)
+#endif
+
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <sys/mman.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <algorithm>
+#include <vector>
+#include <map>
+#include <set>
+#include <limits>
+#include <pthread.h>
+
+#include "vmtag.h"
+
+using namespace std;
+
+extern "C" kern_return_t mach_vm_region
+(
+     vm_map_t target_task,
+     mach_vm_address_t *address,
+     mach_vm_size_t *size,
+     vm_region_flavor_t flavor,
+     vm_region_info_t info,
+     mach_msg_type_number_t *infoCnt,
+     mach_port_t *object_name
+ );
+
+extern "C" kern_return_t mach_vm_protect
+(
+ vm_map_t target_task,
+ mach_vm_address_t address,
+ mach_vm_size_t size,
+ boolean_t set_maximum,
+ vm_prot_t new_protection
+ );
+
+// ---------------------------------------------------------------------------
+// 类型定义（保持与上游一致，确保脚本兼容）
+// ---------------------------------------------------------------------------
+enum JJ_Search_Type
+{
+    JJ_Search_Type_Error,
+
+    JJ_Search_Type_Double,
+    JJ_Search_Type_ULong,
+    JJ_Search_Type_SLong,
+    JJ_Search_Type_Float,
+    JJ_Search_Type_UInt,
+    JJ_Search_Type_SInt,
+    JJ_Search_Type_UShort,
+    JJ_Search_Type_SShort,
+    JJ_Search_Type_UByte,
+    JJ_Search_Type_SByte,
+
+    JJ_Search_Type_Max,
+};
+
+const int JJ_Search_Type_Len[] = {0,8,8,8,4,4,4,2,2,1,1};
+
+typedef struct _addrRange{
+    uint64_t start;
+    uint64_t end;
+} AddrRange;
+
+// 单条结果：连续内存布局，替代 std::map 节点
+struct JJResultItem {
+    void* address;
+    int8_t type;
+    JJResultItem() : address(NULL), type(0) {}
+    JJResultItem(void* a, int8_t t) : address(a), type(t) {}
+    bool operator < (const JJResultItem& o) const { return (uintptr_t)address < (uintptr_t)o.address; }
+};
+
+typedef struct _result_region{
+    uint64_t region_base;
+    uint32_t region_size;
+    vector<uint32_t> slides;   // 升序，便于二分/分块
+    vector<int8_t>  types;
+
+    _result_region(uint64_t base, size_t size) {
+        region_base = base;
+        region_size = (uint32_t)size;
+    }
+} result_region;
+
+typedef struct _result{
+    vector<result_region*> regions;
+    size_t count;
+    size_t regionCount() const { return regions.size(); }
+} Result;
+
+// ---------------------------------------------------------------------------
+// 安全阈值：防止搜索结果爆炸导致 jetsam/OOM 崩溃
+// ---------------------------------------------------------------------------
+static const size_t kJJMaxResults       = 4000000;   // 400 万条 ≈ 16MB slides
+static const size_t kJJMaxRegions       = 8192;      // 区域数量上限
+static const size_t kJJChunkSize        = 1 << 20;   // 分块读取 1MB
+static const size_t kJJWriteCacheMax    = 4096;      // 页保护缓存条目上限
+static const size_t kJJMaxScanRegionSize= 512 << 20; // 单次 remap 上限 512MB
+
+// ---------------------------------------------------------------------------
+// RegionAccessor: 统一的内存访问封装
+//   优先 vm_remap（零拷贝）；失败时使用可复用分块缓冲区（有界内存）。
+// ---------------------------------------------------------------------------
+class RegionAccessor
+{
+    mach_port_t task;
+    uint64_t base;
+    uint64_t size;
+    void* mapped;
+    bool  remapped;
+    vector<uint8_t> chunk;
+    uint64_t chunkOffset;   // 当前块在 region 中的偏移
+    size_t   chunkLen;
+
+public:
+    RegionAccessor(mach_port_t t) : task(t), base(0), size(0), mapped(NULL),
+                                    remapped(false), chunkOffset(0), chunkLen(0) {}
+
+    ~RegionAccessor() { close(); }
+
+    bool open(uint64_t b, uint64_t s)
+    {
+        close();
+        base = b;
+        size = s;
+        if (!s) return false;
+
+        // 大区域直接走分块，避免整块 remap 占用巨大地址空间
+        if (s <= kJJMaxScanRegionSize) {
+            vm_address_t buffer = 0;
+            vm_prot_t cur_prot = 0, max_prot = 0;
+            kern_return_t kr = vm_remap(mach_task_self(), &buffer, (vm_size_t)s, 0,
+                                        VM_FLAGS_ANYWHERE, task, (vm_address_t)b, false,
+                                        &cur_prot, &max_prot, VM_INHERIT_NONE);
+            if (kr == KERN_SUCCESS) {
+                mapped = (void*)buffer;
+                remapped = true;
+                JJLog(@"loadRegion remap %p=>%p %llx", b, buffer, s);
+                return true;
+            }
+            if (kr == KERN_NO_SPACE) {
+                // 地址空间不足，不要抛异常（原版会 bad_alloc 崩溃）
+                JJLog(@"loadRegion KERN_NO_SPACE, fallback to chunked");
+            }
+        }
+
+        // 分块模式：按需读取，缓冲区固定 1MB
+        try { chunk.resize(kJJChunkSize); }
+        catch (...) { return false; }
+        chunkOffset = 0;
+        chunkLen = 0;
+        remapped = false;
+        return true;
+    }
+
+    // 取 [offset, offset+need) 的连续可读指针；available 返回从此指针起可用字节数
+    const uint8_t* data(uint64_t offset, size_t need, size_t* available)
+    {
+        if (offset + need > size) return NULL;
+
+        if (remapped) {
+            if (available) *available = (size_t)(size - offset);
+            return (const uint8_t*)mapped + offset;
+        }
+
+        if (chunk.empty()) return NULL;
+
+        if (offset < chunkOffset || offset + need > chunkOffset + chunkLen) {
+            // 重新装载一个以 offset 开头的块（页对齐读取更稳定）
+            uint64_t start = offset & ~(uint64_t)(PAGE_SIZE - 1);
+            uint64_t want = size - start;
+            if (want > chunk.size()) want = chunk.size();
+
+            vm_size_t outSize = 0;
+            kern_return_t kr = vm_read_overwrite(task, (vm_address_t)start, (vm_size_t)want,
+                                                 (vm_address_t)chunk.data(), &outSize);
+            if (kr != KERN_SUCCESS || outSize == 0) {
+                // 尝试逐字节退让：只读取 need 长度
+                outSize = 0;
+                kr = vm_read_overwrite(task, (vm_address_t)offset, (vm_size_t)need,
+                                       (vm_address_t)chunk.data(), &outSize);
+                if (kr != KERN_SUCCESS || outSize < need) return NULL;
+                chunkOffset = offset;
+                chunkLen = outSize;
+            } else {
+                chunkOffset = start;
+                chunkLen = outSize;
+            }
+        }
+
+        size_t inChunk = (size_t)(offset - chunkOffset);
+        if (available) *available = chunkLen - inChunk;
+        return chunk.data() + inChunk;
+    }
+
+    void close()
+    {
+        if (mapped) {
+            if (remapped) vm_deallocate(mach_task_self(), (vm_address_t)mapped, (vm_size_t)size);
+            mapped = NULL;
+        }
+        remapped = false;
+        chunkOffset = 0;
+        chunkLen = 0;
+        // 保留 chunk 缓冲区复用，避免反复分配
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 模板化匹配：memcpy 消除未对齐访问 & 严格别名 UB，便于自动向量化
+// ---------------------------------------------------------------------------
+template <typename T>
+static inline T JJLoad(const uint8_t* p) { T v; memcpy(&v, p, sizeof(T)); return v; }
+
+static inline bool JJMatch(const uint8_t* p, int type, const void* target, float tolerance)
+{
+    switch (type) {
+        case JJ_Search_Type_Float: {
+            float lo = JJLoad<float>((const uint8_t*)target) - tolerance;
+            float hi = JJLoad<float>((const uint8_t*)target + sizeof(float)) + tolerance;
+            float v  = JJLoad<float>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_Double: {
+            double lo = JJLoad<double>((const uint8_t*)target) - tolerance;
+            double hi = JJLoad<double>((const uint8_t*)target + sizeof(double)) + tolerance;
+            double v  = JJLoad<double>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_SByte: {
+            int8_t lo = JJLoad<int8_t>((const uint8_t*)target);
+            int8_t hi = JJLoad<int8_t>((const uint8_t*)target + 1);
+            int8_t v  = JJLoad<int8_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_UByte: {
+            uint8_t lo = JJLoad<uint8_t>((const uint8_t*)target);
+            uint8_t hi = JJLoad<uint8_t>((const uint8_t*)target + 1);
+            uint8_t v  = JJLoad<uint8_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_SShort: {
+            int16_t lo = JJLoad<int16_t>((const uint8_t*)target);
+            int16_t hi = JJLoad<int16_t>((const uint8_t*)target + 2);
+            int16_t v  = JJLoad<int16_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_UShort: {
+            uint16_t lo = JJLoad<uint16_t>((const uint8_t*)target);
+            uint16_t hi = JJLoad<uint16_t>((const uint8_t*)target + 2);
+            uint16_t v  = JJLoad<uint16_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_SInt: {
+            int32_t lo = JJLoad<int32_t>((const uint8_t*)target);
+            int32_t hi = JJLoad<int32_t>((const uint8_t*)target + 4);
+            int32_t v  = JJLoad<int32_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_UInt: {
+            uint32_t lo = JJLoad<uint32_t>((const uint8_t*)target);
+            uint32_t hi = JJLoad<uint32_t>((const uint8_t*)target + 4);
+            uint32_t v  = JJLoad<uint32_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_SLong: {
+            int64_t lo = JJLoad<int64_t>((const uint8_t*)target);
+            int64_t hi = JJLoad<int64_t>((const uint8_t*)target + 8);
+            int64_t v  = JJLoad<int64_t>(p);
+            return v >= lo && v <= hi;
+        }
+        case JJ_Search_Type_ULong: {
+            uint64_t lo = JJLoad<uint64_t>((const uint8_t*)target);
+            uint64_t hi = JJLoad<uint64_t>((const uint8_t*)target + 8);
+            uint64_t v  = JJLoad<uint64_t>(p);
+            return v >= lo && v <= hi;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// JJMemoryEngine
+// ---------------------------------------------------------------------------
+class JJMemoryEngine
+{
+    mach_port_t task;
+    Result* result;
+    map<uint64_t,uint64_t> regions;
+    bool firstScanDone;
+    float float_tolerance;
+    int lastNumberType;
+    bool resultLimitHit;
+    uint64_t rangeMask;                 // gg.setRanges 使用的区域掩码
+
+    // 页保护缓存：避免 setValue 高频调用反复 mach_vm_region
+    struct ProtCacheEntry { uint64_t page; vm_prot_t prot; uint64_t stamp; };
+    vector<ProtCacheEntry> protCache;
+    uint64_t protStamp;
+
+    void freeResults()
+    {
+        if (!result) return;
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* r = result->regions[i];
+            if (r) {
+                vector<uint32_t>().swap(r->slides); // 真正释放容量
+                vector<int8_t>().swap(r->types);
+                delete r;
+            }
+        }
+        vector<result_region*>().swap(result->regions);
+        delete result;
+        result = NULL;
+    }
+
+    bool readMemory(void* buf, uint64_t addr, size_t len)
+    {
+        vm_size_t size = 0;
+        kern_return_t kr = vm_read_overwrite(this->task, (vm_address_t)addr, (vm_size_t)len,
+                                             (vm_address_t)buf, &size);
+        return (kr == KERN_SUCCESS && size == len);
+    }
+
+    bool writeMemory(void* address, const void* src, size_t len)
+    {
+        kern_return_t kr = vm_write(this->task, (vm_address_t)address,
+                                    (vm_offset_t)src, (mach_msg_type_number_t)len);
+        return kr == KERN_SUCCESS;
+    }
+
+    vm_prot_t cachedProtection(uint64_t address, bool* found)
+    {
+        uint64_t page = address & ~((uint64_t)PAGE_MASK);
+        for (size_t i = 0; i < protCache.size(); i++) {
+            if (protCache[i].page == page) {
+                protCache[i].stamp = ++protStamp;
+                *found = true;
+                return protCache[i].prot;
+            }
+        }
+        *found = false;
+        return 0;
+    }
+
+    void cacheProtection(uint64_t address, vm_prot_t prot)
+    {
+        uint64_t page = address & ~((uint64_t)PAGE_MASK);
+        ProtCacheEntry e;
+        e.page = page; e.prot = prot; e.stamp = ++protStamp;
+        if (protCache.size() < kJJWriteCacheMax) {
+            protCache.push_back(e);
+        } else {
+            // 淘汰最久未使用项（线性扫描，缓存很小）
+            size_t victim = 0;
+            for (size_t i = 1; i < protCache.size(); i++)
+                if (protCache[i].stamp < protCache[victim].stamp) victim = i;
+            protCache[victim] = e;
+        }
+    }
+
+    void invalidateProtection(uint64_t address)
+    {
+        uint64_t page = address & ~((uint64_t)PAGE_MASK);
+        for (size_t i = 0; i < protCache.size(); i++)
+            if (protCache[i].page == page) { protCache[i].stamp = 0; break; }
+    }
+
+    // 查找某个值在缓冲区（按步长 len 对齐）中的第一个命中位置
+    uint64_t ScanData(uint64_t buffer, uint64_t size, const void* target, int type)
+    {
+        int len = JJ_Search_Type_Len[type];
+        if (len <= 0 || size < (uint64_t)len) return 0;
+
+        uint64_t p = buffer;
+        uint64_t end = buffer + size - len;
+        while (p <= end) {
+            if (JJMatch((const uint8_t*)p, type, target, float_tolerance)) return p;
+            p += len;
+        }
+        return 0;
+    }
+
+    // 统计缓冲区内命中位置（用于邻近搜索，避免为每次命中构造 map 节点）
+    size_t ScanMatches(uint64_t buffer, uint64_t size, const void* target, int type,
+                       vector<uint32_t>& out, uint64_t regionBase, size_t limit)
+    {
+        int len = JJ_Search_Type_Len[type];
+        if (len <= 0 || size < (uint64_t)len) return 0;
+
+        uint64_t p = buffer;
+        uint64_t end = buffer + size - len;
+        size_t count = 0;
+        while (p <= end) {
+            if (JJMatch((const uint8_t*)p, type, target, float_tolerance)) {
+                out.push_back((uint32_t)(p - regionBase));
+                if (++count >= limit) break;
+            }
+            p += len;
+        }
+        return count;
+    }
+
+    void ScanRegion(AddrRange range, uint64_t base, uint64_t size, const void* target, int type)
+    {
+        if (resultLimitHit || result->count >= kJJMaxResults) { resultLimitHit = true; return; }
+        int len = JJ_Search_Type_Len[type];
+
+        RegionAccessor accessor(task);
+        if (!accessor.open(base, size)) return;
+
+        result_region* newRegion = NULL;
+        uint64_t pos = 0;
+        while (pos + (uint64_t)len <= size)
+        {
+            size_t available = 0;
+            const uint8_t* p = accessor.data(pos, (size_t)len, &available);
+            if (!p) break;
+
+            uint64_t found = ScanData((uint64_t)p, available, target, type);
+            if (!found) {
+                // 跨块时 pos 需要推进到当前块末尾（按 len 对齐）
+                uint64_t step = available - (available % (size_t)len);
+                pos += step > 0 ? step : (uint64_t)len;
+                continue;
+            }
+
+            uint64_t hitOffset = pos + (found - (uint64_t)p);
+            uint64_t address = base + hitOffset;
+            if (address < range.start || address >= range.end) {
+                pos = hitOffset + len;
+                continue;
+            }
+
+            if (!newRegion) newRegion = new result_region(base, (size_t)size);
+            newRegion->slides.push_back((uint32_t)hitOffset);
+            result->count++;
+            if (result->count >= kJJMaxResults) { resultLimitHit = true; break; }
+
+            pos = hitOffset + len;
+        }
+
+        if (newRegion) {
+            newRegion->slides.shrink_to_fit();
+            result->regions.push_back(newRegion);
+        }
+    }
+
+    void FirstScan(AddrRange range, const void* target, int type)
+    {
+        vm_size_t regionSize = 0;
+        vm_address_t regionBase = range.start;
+        natural_t depth = 1;
+
+        while (regionBase < range.end && regions.size() < kJJMaxRegions) {
+            regionBase += regionSize;
+            struct vm_region_submap_info_64 info = {0};
+            mach_msg_type_number_t infoCnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t kr = vm_region_recurse_64(task, &regionBase, &regionSize,
+                                                    &depth, (vm_region_info_t)&info, &infoCnt);
+            if (kr != KERN_SUCCESS) break;
+            if (info.is_submap) { regionSize = 0; depth++; continue; }
+
+            uint64_t rb = regionBase, rs = regionSize;
+            if (rb >= range.end) break;
+            if (rb + rs > range.end) rs = range.end - rb;
+
+            // 提前过滤范围外区域（原版扫描后逐条判断，浪费大量 CPU）
+            if (rb + rs <= range.start) continue;
+
+            // 跳过自身线程栈区
+            if (task == mach_task_self()) {
+                size_t stackSize = pthread_get_stacksize_np(pthread_self());
+                size_t stackAddr = (size_t)pthread_get_stackaddr_np(pthread_self());
+                if ((stackAddr >= rb && stackAddr < rb + rs) ||
+                    (stackAddr + stackSize > rb && stackAddr <= rb + rs)) continue;
+            }
+
+            if (!(info.protection & VM_PROT_WRITE)) continue;
+
+            regions[rb] = rs;
+            if (regionSize == 0) break; // 防御死循环
+        }
+
+        size_t i = 0;
+        for (map<uint64_t,uint64_t>::iterator it = regions.begin(); it != regions.end(); ++it) {
+            JJScanLog(@"handle region[%lu/%lu] %p %llx", (unsigned long)i++,
+                      (unsigned long)regions.size(), it->first, it->second);
+            ScanRegion(range, it->first, it->second, target, type);
+            if (resultLimitHit) break;
+        }
+    }
+
+    void ScanAgain(AddrRange range, const void* target, int type)
+    {
+        size_t newCount = 0;
+
+        for (size_t i = 0; i < result->regions.size(); i++)
+        {
+            result_region* region = result->regions[i];
+            if ((region->region_base + region->region_size) < range.start ||
+                 region->region_base > range.end) {
+                delete region;
+                result->regions[i] = NULL;
+                continue;
+            }
+
+            int len = JJ_Search_Type_Len[type];
+            result_region* newRegion = NULL;
+            RegionAccessor accessor(task);
+            if (accessor.open(region->region_base, region->region_size)) {
+                for (size_t j = 0; j < region->slides.size(); j++)
+                {
+                    uint32_t slide = region->slides[j];
+                    uint64_t address = region->region_base + slide;
+                    if (address < range.start || address >= range.end) continue;
+
+                    size_t available = 0;
+                    const uint8_t* p = accessor.data(slide, (size_t)len, &available);
+                    if (!p || available < (size_t)len) continue;
+
+                    if (JJMatch(p, type, target, float_tolerance)) {
+                        if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
+                        newRegion->slides.push_back(slide);
+                        if (!region->types.empty() && j < region->types.size())
+                            newRegion->types.push_back(region->types[j]);
+                        newCount++;
+                        if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                }
+            }
+
+            delete region;
+            result->regions[i] = newRegion;
+            if (newRegion) newRegion->slides.shrink_to_fit();
+            if (resultLimitHit) break;
+        }
+
+        result->regions.erase(remove(result->regions.begin(), result->regions.end(), (result_region*)NULL),
+                              result->regions.end());
+        result->regions.shrink_to_fit();
+        result->count = newCount;
+    }
+
+public:
+    JJMemoryEngine(mach_port_t t) : task(t), result(NULL), firstScanDone(false),
+                                    float_tolerance(0.0f), lastNumberType(0),
+                                    resultLimitHit(false), rangeMask(0), protStamp(0)
+    {
+        result = new Result;
+        result->count = 0;
+    }
+
+    ~JJMemoryEngine() { freeResults(); }
+
+    void SetFloatTolerance(float d) { float_tolerance = d; }
+    void SetRanges(uint64_t mask) { rangeMask = mask; }
+    uint64_t GetRanges() const { return rangeMask; }
+    bool isResultLimitHit() const { return resultLimitHit; }
+
+    void JJScanMemory(AddrRange range, const void* target, int type)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max) return;
+        lastNumberType = type;
+        resultLimitHit = false;
+
+        if (firstScanDone) ScanAgain(range, target, type);
+        else { FirstScan(range, target, type); firstScanDone = true; }
+    }
+
+    // 邻近（联合）搜索：使用可复用 vector 去重，替代每条结果一个 std::map
+    void JJNearBySearch(size_t range, const void* target, int type)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max) return;
+        int len = JJ_Search_Type_Len[type];
+        size_t newCount = 0;
+
+        range -= range % (size_t)len;
+        range += (size_t)len;
+
+        vector<uint32_t> scratch;
+        scratch.reserve(4096);
+
+        for (size_t i = 0; i < result->regions.size(); i++)
+        {
+            result_region* region = result->regions[i];
+            bool hasType = !region->types.empty();
+            bool needType = hasType || type != lastNumberType;
+
+            result_region* newRegion = NULL;
+            RegionAccessor accessor(task);
+            if (!accessor.open(region->region_base, region->region_size)) {
+                delete region;
+                result->regions[i] = NULL;
+                continue;
+            }
+
+            size_t oldIndex = 0;
+            uint64_t lastPos = 0;
+
+            for (size_t j = 0; j < region->slides.size(); j++)
+            {
+                uint32_t slide = region->slides[j];
+                uint64_t rs = slide > range ? slide - range : 0;
+                uint64_t re = (uint64_t)slide + range;
+                if (re > region->region_size) re = region->region_size;
+                if (lastPos > rs) rs = lastPos;
+                if (rs >= re) continue;
+                lastPos = re;
+
+                scratch.clear();
+                uint64_t pos = rs;
+                while (pos + (uint64_t)len <= re)
+                {
+                    size_t available = 0;
+                    const uint8_t* p = accessor.data(pos, (size_t)len, &available);
+                    if (!p) break;
+                    size_t usable = (size_t)min((uint64_t)available, re - pos);
+                    ScanMatches((uint64_t)p, usable, target, type, scratch,
+                                region->region_base, kJJMaxResults - newCount);
+                    uint64_t step = usable - (usable % (size_t)len);
+                    pos += step > 0 ? step : (uint64_t)len;
+                }
+
+                if (!scratch.empty()) {
+                    for (size_t k = oldIndex; k < region->slides.size(); k++) {
+                        uint32_t oldSlide = region->slides[k];
+                        for (size_t m = 0; m < scratch.size(); m++) {
+                            uint32_t hit = scratch[m];
+                            int64_t down = (int64_t)hit - (int64_t)range - (int64_t)len;
+                            int64_t up   = (int64_t)hit + (int64_t)range;
+                            if ((int64_t)oldSlide > down && (int64_t)oldSlide < up) {
+                                scratch.push_back(oldSlide);
+                                oldIndex = k + 1;
+                                break;
+                            }
+                        }
+                    }
+
+                    sort(scratch.begin(), scratch.end());
+                    scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
+
+                    if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
+                    for (size_t m = 0; m < scratch.size(); m++) {
+                        newRegion->slides.push_back(scratch[m]);
+                        if (needType) newRegion->types.push_back((int8_t)(hasType ? lastNumberType : lastNumberType));
+                    }
+                    newCount += scratch.size();
+                    if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
+                }
+            }
+
+            delete region;
+            result->regions[i] = newRegion;
+            if (newRegion) {
+                newRegion->slides.shrink_to_fit();
+                if (needType) newRegion->types.shrink_to_fit();
+            }
+            if (resultLimitHit) break;
+        }
+
+        result->regions.erase(remove(result->regions.begin(), result->regions.end(), (result_region*)NULL),
+                              result->regions.end());
+        result->regions.shrink_to_fit();
+        result->count = newCount;
+    }
+
+    bool JJReadMemory(void* buf, uint64_t addr, int type)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max) return false;
+        return readMemory(buf, addr, (size_t)JJ_Search_Type_Len[type]);
+    }
+
+    // 批量读取：gg.getValues 使用，一次遍历完成
+    bool JJReadValues(void* outBuf, const uint64_t* addrs, const int* types, size_t count, size_t stride)
+    {
+        for (size_t i = 0; i < count; i++) {
+            int type = types[i];
+            if (type <= 0 || type >= JJ_Search_Type_Max) return false;
+            if (!readMemory((uint8_t*)outBuf + i * stride, addrs[i], (size_t)JJ_Search_Type_Len[type]))
+                return false;
+        }
+        return true;
+    }
+
+    bool JJWriteMemory(void* address, const void* target, int type)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max) return false;
+        size_t len = (size_t)JJ_Search_Type_Len[type];
+        uint64_t addr = (uint64_t)address;
+
+        bool cached = false;
+        vm_prot_t protection = cachedProtection(addr, &cached);
+        bool protectChanged = false;
+        uint64_t pageBase = addr & ~((uint64_t)PAGE_MASK);
+
+        if (!cached) {
+            mach_port_t object_name;
+            mach_vm_size_t regionSize = 0;
+            mach_vm_address_t regionBase = addr;
+            vm_region_basic_info_data_64_t info = {0};
+            mach_msg_type_number_t infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
+            kern_return_t kr = mach_vm_region(task, &regionBase, &regionSize,
+                                              VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info,
+                                              &infoCnt, &object_name);
+            if (kr != KERN_SUCCESS) return false;
+            protection = info.protection;
+            cacheProtection(addr, protection);
+        }
+
+        if (!(protection & VM_PROT_WRITE)) {
+            kern_return_t kr = mach_vm_protect(task, pageBase, (mach_vm_size_t)PAGE_SIZE, false,
+                                               protection | VM_PROT_WRITE | VM_PROT_COPY);
+            if (kr != KERN_SUCCESS)
+                kr = mach_vm_protect(task, pageBase, (mach_vm_size_t)PAGE_SIZE, false,
+                                     VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            if (kr != KERN_SUCCESS) return false;
+            protectChanged = true;
+            cacheProtection(addr, protection | VM_PROT_WRITE | VM_PROT_COPY);
+        }
+
+        bool ok = writeMemory((void*)addr, target, len);
+        if (!ok && protectChanged) {
+            mach_vm_protect(task, pageBase, (mach_vm_size_t)PAGE_SIZE, false,
+                            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+            ok = writeMemory((void*)addr, target, len);
+        }
+
+        if (protectChanged) {
+            mach_vm_protect(task, pageBase, (mach_vm_size_t)PAGE_SIZE, false, protection);
+            invalidateProtection(addr);
+            cacheProtection(addr, protection);
+        }
+        return ok;
+    }
+
+    // 批量写入：gg.setValues / 锁值脚本使用
+    int JJWriteValues(const void* values, const uint64_t* addrs, const int* types, size_t count, size_t stride)
+    {
+        int ok = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (JJWriteMemory((void*)addrs[i], (const uint8_t*)values + i * stride, types[i])) ok++;
+        }
+        return ok;
+    }
+
+    int JJWriteAll(const void* target, int type)
+    {
+        if (type <= 0 || type >= JJ_Search_Type_Max) return 0;
+        size_t len = (size_t)JJ_Search_Type_Len[type];
+        int count = 0;
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* region = result->regions[i];
+            for (size_t j = 0; j < region->slides.size(); j++) {
+                uint64_t address = region->region_base + region->slides[j];
+                if (writeMemory((void*)address, target, len)) count++;
+            }
+        }
+        return count;
+    }
+
+    size_t getResultsCount() const { return result ? result->count : 0; }
+
+    vector<void*> getResults(size_t count, size_t skip = 0)
+    {
+        vector<void*> out;
+        if (count == 0) return out;
+        out.reserve(min(count, result->count));
+        size_t index = 0;
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* region = result->regions[i];
+            if (index + region->slides.size() <= skip) { index += region->slides.size(); continue; }
+            for (size_t j = 0; j < region->slides.size(); j++) {
+                if (index >= skip && index - skip < count)
+                    out.push_back((void*)(region->region_base + region->slides[j]));
+                index++;
+            }
+            if (out.size() >= count) break;
+        }
+        return out;
+    }
+
+    // 优化版：返回连续 vector，无红黑树节点分配
+    vector<JJResultItem> getResultsVector(int count, int skip = 0)
+    {
+        vector<JJResultItem> out;
+        if (count <= 0) return out;
+        out.reserve((size_t)min((size_t)count, result->count));
+        int index = 0;
+        for (size_t i = 0; i < result->regions.size(); i++) {
+            result_region* region = result->regions[i];
+            if ((size_t)(index + region->slides.size()) <= (size_t)skip) {
+                index += (int)region->slides.size();
+                continue;
+            }
+            for (size_t j = 0; j < region->slides.size(); j++) {
+                if (index >= skip && index - skip < count) {
+                    int8_t t = (!region->types.empty() && j < region->types.size()) ? region->types[j] : 0;
+                    out.push_back(JJResultItem((void*)(region->region_base + region->slides[j]), t));
+                }
+                index++;
+            }
+            if ((int)out.size() >= count) break;
+        }
+        return out;
+    }
+
+    // 兼容旧接口名，但返回类型升级为 vector（调用方需同步修改）
+    vector<JJResultItem> getResultsAndTypes(int count, int skip = 0) { return getResultsVector(count, skip); }
+
+    void getResultAt(size_t index, void** address, int8_t* type)
+    {
+        *address = NULL; *type = 0;
+        size_t i = 0;
+        for (size_t r = 0; r < result->regions.size(); r++) {
+            result_region* region = result->regions[r];
+            if (i + region->slides.size() <= index) { i += region->slides.size(); continue; }
+            size_t j = index - i;
+            *address = (void*)(region->region_base + region->slides[j]);
+            *type = (!region->types.empty() && j < region->types.size()) ? region->types[j] : 0;
+            return;
+        }
+    }
+
+    void clearResults()
+    {
+        freeResults();
+        result = new Result;
+        result->count = 0;
+        regions.clear();
+        firstScanDone = false;
+        resultLimitHit = false;
+        protCache.clear();
+    }
+};
+
+#endif /* JJ_Header_h */
