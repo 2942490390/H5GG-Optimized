@@ -99,6 +99,9 @@ JSExportAs(luaBridgeSetVersion, -(BOOL)luaBridgeSetVersion:(NSString*)ver);
 JSExportAs(openHTML, -(void)openHTML:(NSString*)html title:(NSString*)title);
 JSExportAs(openURL, -(void)openURL:(NSString*)url title:(NSString*)title);
 JSExportAs(openJS, -(void)openJS:(NSString*)code title:(NSString*)title);
+// [v15.3] 纯 HTML 全屏窗口下无原生返回按钮，页面可调用 h5gg.closeRunner() 自行退出
+// 无参方法直接用选择器名暴露（JSExport 自动映射为 JS 的 closeRunner()）
+-(void)closeRunner;
 -(int)luaBridgeSymtab;
 JSExportAs(luaBridgeScan, -(int)luaBridgeScan:(int)maxStates);
 JSExportAs(luaBridgeSetState, -(BOOL)luaBridgeSetState:(NSString*)address);
@@ -1208,6 +1211,11 @@ static id H5GGRunnerShared(void)
     id r = H5GGRunnerShared();
     if (r && [r respondsToSelector:@selector(runJavaScript:title:)])
         [r performSelector:@selector(runJavaScript:title:) withObject:(code ?: @"") withObject:(title ?: @"JS")];
+}
+-(void)closeRunner {
+    id r = H5GGRunnerShared();
+    if (r && [r respondsToSelector:@selector(close)])
+        [r performSelector:@selector(close)];
 }
 
 -(int)luaBridgeSymtab
