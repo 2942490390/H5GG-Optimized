@@ -43,6 +43,7 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 @interface H5GGTheme : NSObject
 + (H5GGThemeStyle)style;
 + (void)setStyle:(H5GGThemeStyle)style;
++ (void)loadSavedStyle;   // [v15.2] 从 NSUserDefaults 恢复主题
 + (BOOL)isDark;
 + (UIColor*)bg;
 + (UIColor*)panelFill;
@@ -63,14 +64,28 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 
 @implementation H5GGTheme
 + (H5GGThemeStyle)style { return gH5GGThemeStyle; }
-+ (void)setStyle:(H5GGThemeStyle)style { gH5GGThemeStyle = style; }
++ (void)setStyle:(H5GGThemeStyle)style {
+    if (style < H5GGThemeStyleDark || style > H5GGThemeStyleSystem) style = H5GGThemeStyleDark;
+    gH5GGThemeStyle = style;
+    // [v15.2] 持久化主题选择：重启 dylib 后保持用户上次的设置
+    [[NSUserDefaults standardUserDefaults] setInteger:style forKey:@"H5GGThemeStyle"];
+}
 + (BOOL)isDark {
     if (gH5GGThemeStyle == H5GGThemeStyleSystem) {
-        if (@available(iOS 13.0, *))
-            return UITraitCollection.currentTraitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        if (@available(iOS 13.0, *)) {
+            // [v15.2] currentTraitCollection 在自定义 window / 异步 block 下可能是
+            // 默认值（Light），导致"系统"识别错误。用主屏幕的 trait 反映真实系统外观。
+            return [UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        }
         return YES;
     }
     return gH5GGThemeStyle == H5GGThemeStyleDark;
+}
+// [v15.2] 启动时从持久化读取主题（在 Tweak 初始化时调用）
++ (void)loadSavedStyle {
+    NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"H5GGThemeStyle"];
+    // integerForKey 未设置时返回 0（Dark），与新安装默认一致，无需额外标记
+    if (v >= H5GGThemeStyleDark && v <= H5GGThemeStyleSystem) gH5GGThemeStyle = (H5GGThemeStyle)v;
 }
 // [v15] 配色重构：对齐 VansonMod 的 iOS 原生系统色体系（systemBlue/systemOrange/
 // systemGreen/systemRed + 动态 label / systemGroupedBackground）。全部使用系统动态色，
@@ -661,6 +676,7 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
 @property (nonatomic, strong) NSMutableArray<UIView*>* rows;
 @property (nonatomic, strong) UIButton* cancelBtn;
 @property (nonatomic, assign) BOOL landscapeCard;
+@property (nonatomic, strong) UIScrollView* rowScroll;   // [v15.2] 候选多时滚动，不再压缩行高
 @end
 
 @implementation H5GGActionSheetView
@@ -701,6 +717,15 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
         _titleLabel.tag = 902;
         [glass.contentView addSubview:_titleLabel];
 
+        // [v15.2] 行放进独立滚动视图：候选数量多（如 16 个 lua_State）时可上下滑动，
+        // 不再把行高压到 30 导致文字重叠、底部截断看不到。
+        _rowScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        _rowScroll.backgroundColor = [UIColor clearColor];
+        _rowScroll.showsVerticalScrollIndicator = YES;
+        _rowScroll.alwaysBounceVertical = YES;
+        if (@available(iOS 11.0, *)) _rowScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        [glass.contentView addSubview:_rowScroll];
+
         for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
             H5GGActionItem* it = items[i];
             UIView* row = [[UIView alloc] init];
@@ -732,7 +757,7 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
             hit.tag = i;
             [hit addTarget:self action:@selector(rowTap:) forControlEvents:UIControlEventTouchUpInside];
             [row addSubview:hit];
-            [glass.contentView addSubview:row];
+            [_rowScroll addSubview:row];   // [v15.2] 放进滚动视图
             [_rows addObject:row];
         }
 
@@ -771,11 +796,16 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
 
     BOOL land = bounds.size.width > bounds.size.height * 1.05;
     CGFloat w = land ? MIN(bounds.size.width * 0.62, 520) : bounds.size.width - 16;
-    CGFloat gap = 5, pad = 10;
-    // 条目多时压缩行高，保证整个面板不超出屏幕（横屏尤其容易超出）
-    CGFloat avail = bounds.size.height - 24 - 46 - pad * 2 - gap * (self.items.count - 1);
-    CGFloat rowH = MAX(30.0, MIN(42.0, avail / MAX(1.0, (CGFloat)self.items.count)));
-    CGFloat h = 24 + rowH * self.items.count + gap * (self.items.count - 1) + 46 + pad * 2;
+    CGFloat gap = 6, pad = 10;
+    // [v15.2] 固定舒适行高，卡片总高设上限，超出部分在 rowScroll 内滚动。
+    // 旧版把 rowH 压到 30 并试图塞进一屏 → 文字重叠 + 底部截断 + 无法滚动。
+    CGFloat rowH = 44;
+    CGFloat titleH = 24, cancelH = 40;
+    CGFloat maxCardH = bounds.size.height - (land ? 40 : 90);
+    CGFloat contentH = self.items.count * rowH + gap * MAX(0, (NSInteger)self.items.count - 1);
+    CGFloat listH = MIN(contentH, MAX(rowH, maxCardH - titleH - cancelH - pad * 2 - 16));
+    CGFloat h = titleH + listH + cancelH + pad * 2;
+
     CGFloat x = (bounds.size.width - w) / 2;
     CGFloat y = land ? (bounds.size.height - h) / 2 : bounds.size.height - h - 10;
 
@@ -786,23 +816,25 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
         if ([l.name isEqualToString:@"sheetTint"]) { tint = l; break; }
     if (tint) tint.frame = CGRectMake(0, 0, w, h);
 
-    self.titleLabel.frame = CGRectMake(pad + 4, pad + 2, w - 2 * pad - 8, 16);
-    CGFloat cy = pad + 22;
+    self.titleLabel.frame = CGRectMake(pad + 4, pad + 2, w - 2 * pad - 8, titleH - 4);
+    CGFloat listTop = titleH + pad;
+    self.rowScroll.frame = CGRectMake(pad, listTop, w - 2 * pad, listH);
+    self.rowScroll.contentSize = CGSizeMake(w - 2 * pad, contentH);
     for (NSInteger i = 0; i < (NSInteger)self.rows.count; i++) {
         UIView* row = self.rows[i];
-        row.frame = CGRectMake(pad, cy, w - 2 * pad, rowH);
+        CGFloat cy = i * (rowH + gap);
+        row.frame = CGRectMake(0, cy, w - 2 * pad, rowH);
         UIImageView* iv = (UIImageView*)[row viewWithTag:1];
-        iv.frame = CGRectMake(8, (rowH - 17) / 2, 17, 17);
+        iv.frame = CGRectMake(8, (rowH - 18) / 2, 18, 18);
         UILabel* t = (UILabel*)[row viewWithTag:2];
         UILabel* s = (UILabel*)[row viewWithTag:3];
-        t.frame = CGRectMake(34, 5, w - 2 * pad - 42, 18);
-        s.frame = CGRectMake(34, rowH - 19, w - 2 * pad - 42, 13);
+        t.frame = CGRectMake(34, 5, w - 2 * pad - 42, 19);
+        s.frame = CGRectMake(34, rowH - 17, w - 2 * pad - 42, 13);
         UIButton* hit = nil;
         for (UIView* v in row.subviews) if ([v isKindOfClass:UIButton.class]) { hit = (UIButton*)v; break; }
         hit.frame = row.bounds;
-        cy += rowH + gap;
     }
-    self.cancelBtn.frame = CGRectMake(pad, cy + 1, w - 2 * pad, 34);
+    self.cancelBtn.frame = CGRectMake(pad, listTop + listH + pad, w - 2 * pad, cancelH - 8);
 
     self.alpha = 0;
     self.card.transform = CGAffineTransformMakeTranslation(0, 26);

@@ -136,6 +136,8 @@ JSExportAs(luaConsoleExec, -(NSString*)luaConsoleExec:(NSString*)code);
 -(void)nativeAlert:(NSString*)message;
 -(BOOL)nativeConfirm:(NSString*)message;
 JSExportAs(nativePrompt, -(NSString*)nativePrompt:(NSString*)message def:(NSString*)def);
+// [v15.2] 异步原生输入，避免 WebThread 同步等待主线程导致在线地址弹窗死锁
+JSExportAs(promptAsync, -(void)promptAsync:(NSString*)message def:(NSString*)def callback:(JSValue*)callback);
 
 // ============================================================
 // v10 新增：内存查看 / 模块解析 / 指针链反向搜索 / 脚本文件读写
@@ -580,6 +582,35 @@ static volatile int gH5GGPtrScanCancel = 0;
 -(NSString*)nativePrompt:(NSString*)message def:(NSString*)def
 {
     return [H5GGAlert promptSync:(message.length ? message : @"") title:@"输入" defaultText:(def ?: @"")];
+}
+
+// [v15.2] 异步原生输入：解决在线地址/HTML 源码弹窗卡死崩溃。
+// 根因：JS 在 WebThread 调用同步 prompt → promptSync 用信号量等主线程弹窗，
+// 而主线程可能正 stringByEvaluatingJavaScriptFromString 等 WebThread → 互相等待死锁。
+// 这里改成回调式：弹窗在主线程异步显示，结果通过 JSValue 回调，不阻塞 WebThread。
+-(void)promptAsync:(NSString*)message def:(NSString*)def callback:(JSValue*)callback
+{
+    NSString* msg = [message isKindOfClass:NSString.class] ? message : @"";
+    NSString* d = [def isKindOfClass:NSString.class] ? def : @"";
+    JSValue* cb = callback;
+    // [v15.2] 在入口捕获 JS 调用线程（WebThread），回调时必须切回该线程写 JSContext
+    NSThread* jsThread = [NSThread currentThread];
+    [H5GGAlert prompt:msg title:@"输入" defaultText:d completion:^(NSString* text) {
+        if (!cb || cb.isUndefined) return;
+        NSDictionary* info = @{@"cb":cb, @"arg":(text ?: @"")};
+        if ([NSThread isMainThread]) {
+            [self performSelector:@selector(h5ggCallJSValue:) onThread:jsThread withObject:info waitUntilDone:NO];
+        } else {
+            [self h5ggCallJSValue:info];
+        }
+    }];
+}
+
+-(void)h5ggCallJSValue:(NSDictionary*)info
+{
+    JSValue* cb = info[@"cb"];
+    id arg = info[@"arg"];
+    if (cb && !cb.isUndefined) @try { [cb callWithArguments:@[arg ?: @""]]; } @catch (NSException* e) { }
 }
 
 // 解析全局范围（设置页配置），失败返回默认全区间

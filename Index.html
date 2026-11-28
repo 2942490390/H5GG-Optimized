@@ -276,6 +276,10 @@ body.dim .app{filter:brightness(.45)}
     <div><div class="a">打开在线地址</div><div class="b">https:// 开头的链接</div></div>
     <span class="tag">URL</span>
   </div>
+  <div class="it" data-page="pick">
+    <div><div class="a">从设备文件夹选择</div><div class="b">选择系统文件里的 .js / .html 运行</div></div>
+    <span class="tag">文件</span>
+  </div>
   <div id="pageFiles"></div>
 </div>
 
@@ -477,20 +481,24 @@ body.dim .app{filter:brightness(.45)}
 
   document.getElementById('btnSave').onclick = function(){
     var def = currentName || 'script.lua';
-    var name = window.prompt('保存到 Documents，文件名：', def);
-    if (!name) return;
-    if (!/\.(lua|js)$/i.test(name)) name += (lang === 'lua' ? '.lua' : '.js');
-    var ok = false;
-    try { ok = h5gg.writeTextFile(name, code.value); } catch (e) { ok = false; }
-    if (ok) {
-      currentName = name; dirty = false;
-      log('已保存 ' + name + '（' + code.value.length + ' 字节）', 'ok');
-      toast('已保存 ' + name, 'ok');
-      refreshFiles();
-    } else {
-      log('保存失败：' + name, 'err');
-      toast('保存失败', 'err');
-    }
+    var doSave = function(name){
+      if (!name) return;
+      if (!/\.(lua|js)$/i.test(name)) name += (lang === 'lua' ? '.lua' : '.js');
+      var ok = false;
+      try { ok = h5gg.writeTextFile(name, code.value); } catch (e) { ok = false; }
+      if (ok) {
+        currentName = name; dirty = false;
+        log('已保存 ' + name + '（' + code.value.length + ' 字节）', 'ok');
+        toast('已保存 ' + name, 'ok');
+        refreshFiles();
+      } else {
+        log('保存失败：' + name, 'err');
+        toast('保存失败', 'err');
+      }
+    };
+    // [v15.2] 与在线地址一致改用异步输入，彻底消除同步 prompt 死锁
+    if (h5gg.promptAsync) h5gg.promptAsync('保存到 Documents，文件名：', def, doSave);
+    else doSave(window.prompt('保存到 Documents，文件名：', def));
   };
 
   document.getElementById('btnNew').onclick = function(){
@@ -703,16 +711,38 @@ body.dim .app{filter:brightness(.45)}
       el.onclick = function(){
         var k = el.getAttribute('data-page');
         if (k === 'html') {
-          var h = prompt('粘贴 HTML 源码（可只写片段）');
-          if (h && h.length) { closeAll(); h5gg.openHTML(h, '自定义 HTML'); }
+          // [v15.2] 用异步原生输入，避免同步 prompt 在 WebThread 死锁卡死
+          if (!h5gg.promptAsync) { alert('当前内核不支持异步输入，请升级'); return; }
+          h5gg.promptAsync('粘贴 HTML 源码（可只写片段）', '', function(h){
+            if (h && h.length) { closeAll(); h5gg.openHTML(h, '自定义 HTML'); }
+          });
         } else if (k === 'js') {
           var code = document.getElementById('code').value || '';
           if (!code.length) { alert('编辑器是空的'); return; }
           closeAll();
           h5gg.openJS(code, '编辑器 JS');
         } else if (k === 'url') {
-          var u = prompt('输入网址（https:// 开头）');
-          if (u && u.length) { closeAll(); h5gg.openURL(u, u); }
+          // [v15.2] 关键修复：在线地址弹窗改用异步输入，杜绝卡死崩溃
+          if (!h5gg.promptAsync) { alert('当前内核不支持异步输入，请升级'); return; }
+          h5gg.promptAsync('输入网址（https:// 开头）', 'https://', function(u){
+            if (!u || !u.length) return;
+            var url = u.replace(/^\s+|\s+$/g,'');
+            if (!/^https?:\/\//i.test(url)) { alert('请输入以 https:// 或 http:// 开头的网址'); return; }
+            closeAll();
+            h5gg.openURL(url, url);
+          });
+        } else if (k === 'pick') {
+          // [v15.2] 调用原生文件选择器，从设备文件夹里挑 .js / .html
+          closeAll();
+          if (!h5gg.pickScriptFile) { alert('当前内核不支持文件选择，请升级'); return; }
+          h5gg.pickScriptFile(function(path){
+            if (!path || !path.length) { alert('未选择文件'); return; }
+            var txt = '';
+            try { txt = h5gg.readTextFile(path) || ''; } catch(e) { alert('读取失败：' + e); return; }
+            if (!txt.length) { alert('文件为空'); return; }
+            if (/\.html?$/i.test(path)) h5gg.openHTML(txt, path.split('/').pop());
+            else h5gg.openJS(txt, path.split('/').pop());
+          }, ['public.source-code', 'public.html', 'public.plain-text', 'public.data']);
         }
       };
     });
