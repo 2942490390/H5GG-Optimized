@@ -31,3 +31,6 @@ examples-h5frida/**/*.deb
 # 构建中间产物（不入库）
 build/objects/
 build/deb/
+
+# TrollStore 打包中间目录（只保留 build/*.tipa 成品）
+build/trollstore/

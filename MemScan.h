@@ -693,6 +693,15 @@ public:
         clearResults();
     }
 
+    // [v13] 对外暴露的最小面：精炼扫描 / 目标 task / 分配内存页
+    //   gglua 的 refineNumber、allocatePage 需要这几个入口，但不想把
+    //   ScanAgain / task 这些内部成员直接公开。
+    void JJRefineMemory(AddrRange range, const void* target, int type)
+    {
+        ScanAgain(range, target, type);
+    }
+    mach_port_t TaskPort() const { return task; }
+
     void JJScanMemory(AddrRange range, const void* target, int type)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return;
@@ -1292,6 +1301,71 @@ public:
             *type = (!region->types.empty() && j < region->types.size()) ? region->types[j] : 0;
             return;
         }
+    }
+
+    // [v13] 用地址集合替换当前结果集：
+    //   gg.loadResults / gg.searchFuzzy / gg.getSelectedResults 的编辑都走这里。
+    // 性能：地址先排序，再按 region 归组，避免逐条 mach_vm_region（10 万条能省 99% 系统调用）。
+    void JJSetResults(const uint64_t* addrs, const int* types, size_t count)
+    {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
+        freeResults();
+        result = new Result;
+        result->count = 0;
+        if (!addrs || !count) return;
+
+        vector<size_t> order(count);
+        for (size_t i = 0; i < count; i++) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return addrs[a] < addrs[b]; });
+
+        struct SlideType { uint32_t s; int8_t t; };
+        vector<SlideType> bucket;
+        uint64_t curBase = 0, curSize = 0;
+        bool haveRegion = false;
+
+        auto flush = [&]() {
+            if (bucket.empty()) return;
+            std::sort(bucket.begin(), bucket.end(),
+                      [](const SlideType& a, const SlideType& b) { return a.s < b.s; });
+            result_region* r = new result_region(curBase, curSize);
+            for (size_t i = 0; i < bucket.size(); i++) {
+                if (i && bucket[i].s == bucket[i - 1].s) continue;   // 去重
+                r->slides.push_back(bucket[i].s);
+                r->types.push_back(bucket[i].t);
+            }
+            r->slides.shrink_to_fit();
+            r->types.shrink_to_fit();
+            result->count += r->slides.size();
+            if (r->slides.empty()) { delete r; }
+            else result->regions.push_back(r);
+            bucket.clear();
+        };
+
+        for (size_t k = 0; k < count; k++) {
+            size_t src = order[k];
+            uint64_t a = addrs[src];
+            if (!a) continue;
+            if (!haveRegion || a < curBase || a >= curBase + curSize) {
+                flush();
+                mach_vm_address_t region = (mach_vm_address_t)a;
+                mach_vm_size_t size = 0;
+                vm_region_basic_info_data_64_t info; memset(&info, 0, sizeof(info));
+                mach_msg_type_number_t icount = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t object = 0;
+                if (mach_vm_region(task, &region, &size, VM_REGION_BASIC_INFO_64,
+                                   (vm_region_info_t)&info, &icount, &object) != KERN_SUCCESS || !size ||
+                    a < region || a >= region + size) {
+                    haveRegion = false;
+                    continue;
+                }
+                curBase = region; curSize = size; haveRegion = true;
+            }
+            SlideType st;
+            st.s = (uint32_t)(a - curBase);
+            st.t = (int8_t)(types ? types[src] : JJ_Search_Type_SInt);
+            bucket.push_back(st);
+        }
+        flush();
     }
 
     void clearResults()

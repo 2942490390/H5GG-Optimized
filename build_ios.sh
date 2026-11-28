@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 12.0.0-studio
+Version: 13.0.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v12 Studio - iOS mod engine. v12 crash pass: h5gg.openHTML/JS now marshals UIKit work to the main thread (WebThread deadlock / EXC_BAD_ACCESS fixed), bridge init parses LC_SYMTAB only through verified-readable ranges, Lua state calls are serialized on the main thread with a 4s guard. Nearby search rebuilt: 0-hit rolls back to the previous result set (no longer "one shot only"), old regions are freed, windows merge instead of dropping addresses. Memory viewer shows up to 4 live types per row, long-press a type chip to make it primary and auto-pick the step. Pointer chains read "module + module base + offset". Light/dark contrast recomputed with WCAG ratios on solid glass fills. Search runs on a serial queue with a recursive mutex around the engine.
+Description: H5GG v13 Studio - iOS mod engine. gglua is now a complete GameGuardian-compatible memory API layer: searchNumber/refineNumber/searchFuzzy/searchAddress with the exact Android argument order, getResults with all filters, a real saved list (add/get/remove/clear/load/save), loadResults, saveVariable, allocatePage, bytes, require, searchPointer; every entry validates arguments and reports lastError instead of crashing. Bottom tab is native Liquid Glass (UIGlassEffect on iOS 26, ultraThin material + specular on older systems, theme-aware). Crash fixes from v12 kept: main-thread marshalling for h5gg.openHTML/JS, verified LC_SYMTAB reads, Lua calls serialized on the main thread. Nearby search rolls back on 0 hits and frees old regions. Memory viewer shows up to 4 live types per row; pointer chains show module + base + offset. TrollStore .tipa is rebuilt from this same dylib.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb"

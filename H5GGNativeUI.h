@@ -57,7 +57,12 @@ void showFloatWindow(bool show);
         self.backgroundColor = [UIColor clearColor];
 
         H5GGGlassView* glass = [[H5GGGlassView alloc] initWithFrame:self.bounds];
-        glass.cornerRadius = 22;
+        glass.cornerRadius = 24;
+        // [v13] 底部 Tab 用原生液态玻璃：
+        //   iOS 26 直接拿 UIGlassEffect（可交互，随手指/内容折射），
+        //   iOS 13~25 退到 systemUltraThinMaterial + 镜面高光 + 内描边。
+        //   填充层放透到 0.42，否则 90% 的实色底会把玻璃效果完全盖掉。
+        glass.fillAlpha = 0.42;
         [self addSubview:glass];
         self.glass = glass;
 
