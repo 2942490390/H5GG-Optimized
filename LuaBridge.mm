@@ -201,6 +201,46 @@ return true\n";
 // 说明：sky-7.9 的偏移来自对 lua 事件.dylib 反汇编 PrepareLuaBridge() 的还原，
 //       仅供对应版本游戏参考；不同游戏/版本请通过 setOffsets 配置。
 // ---------------------------------------------------------------------------
+
+// [v15.4] 光遇版本锚点常量（必须定义在 profile 之前）
+// 0.16.2 主二进制：double 502.0 位于 RVA 0x03B931F8
+// 0.16.8 主二进制（Sky-iOS-Gold 2026-11-24，79.8MB）：全二进制唯一，位于 RVA 0x03C713B8
+static const uint64_t kSky162VersionRva      = 0x03B931F8;
+static const uint64_t kSky162SingletonRva    = 0x055CFB50;  // game 单例 slot
+static const uint64_t kSky162LuaStateOffset  = 0x7CF8;      // game 对象内 lua_State 字段偏移
+static const uint64_t kSky168VersionRva      = 0x03C713B8;
+
+// Sky 在 global_State 里追加的两个字段（0.16.2 注入源码 kLuaGlobal* 常量，0.16.8 沿用）
+#define H5GG_GS_MAINTHREAD_OFF  240ULL   // global_State + 0xF0 -> mainthread
+#define H5GG_GS_VERSION_OFF     248ULL   // global_State + 0xF8 -> const lua_Number* (502.0)
+// [v15.4] 光遇 0.16.8 精确 profile。
+// 全部地址由反汇编 Sky-iOS-Gold(0.16.8, 2026-11-24) 逐条确认：
+//   gettop     ldr x8,[x0,#0x10]/ldr x9,[x0,#0x20]/ldr x9,[x9]/sub/sub/lsr  → 栈顶计数
+//   settop     tbnz w1,#31 负索引分支 + str x8,[x0,#0x10]                     → 栈顶设置
+//   getglobal  ldr x8,[x0,#0x18]/ldr x0,[x8,#0x38]/mov w1,#2                 → registry[2]
+//   type       ldr x8,[x0,#0x20] + 0xFFF0B9D8(LUA_REGISTRYINDEX) 分支         → 类型
+//   tolstring  同上 + 转换分支                                                → 转字符串
+//   loadstring strlen → luaL_loadbufferx(getS)                                → 编译
+//   pcallk     0xFFF0B9D8 errfunc 分支 + ci->u.c.k/ctx + luaD_pcall          → 执行
+//   callk      ci->u.c.k = k; ci->u.c.ctx = ctx; luaD_call                    → 调用
+static NSDictionary* H5GGProfileSky168(void)
+{
+    return @{
+        @"gettop"     : @(0x2CEF53C),
+        @"settop"     : @(0x2CEF564),
+        @"getglobal"  : @(0x2CF1140),
+        @"type"       : @(0x2CEFB90),
+        @"tolstring"  : @(0x2CF06C0),
+        @"loadstring" : @(0x2CF4A94),
+        @"pcallk"     : @(0x2CF217C),
+        @"callk"      : @(0x2CF20DC),
+        @"versionRVA" : @(kSky168VersionRva),
+        @"imageIndex" : @(-1),           // -1 = 主可执行文件
+        @"baseOffset" : @(0),
+        @"note"       : @"Sky iOS 0.16.8 (main binary 2026-11-24, all RVAs verified by disassembly)"
+    };
+}
+
 static NSDictionary* H5GGProfileSky79(void)
 {
     return @{
@@ -209,13 +249,16 @@ static NSDictionary* H5GGProfileSky79(void)
         @"getglobal"  : @(0x2CF1140),
         @"type"       : @(0x2CEFB90),
         @"tolstring"  : @(0x2CF06C0),
-        @"tonumber"   : @(0x2CF217C),
         @"loadstring" : @(0x2CF4A94),
-        @"pcallk"     : @(0x1DA59D4),
-        @"dostring"   : @(0x1DA59D4),
+        // [v15.4] 修正：旧值 0x1DA59D4 反汇编为一条 ret 桩（函数尾部），
+        // 调用即栈错乱崩溃；0x2CF217C 才是真正的 lua_pcallk。
+        // 旧表把 0x2CF217C 错标成 tonumber，导致执行必崩。
+        @"pcallk"     : @(0x2CF217C),
+        @"callk"      : @(0x2CF20DC),
+        @"versionRVA" : @(kSky168VersionRva),
         @"imageIndex" : @(0),
         @"baseOffset" : @(0),
-        @"note"       : @"Sky iOS 7.9 profile (from disassembly); offsets are image-header relative"
+        @"note"       : @"Sky iOS legacy profile (gettop..loadstring verified); pcallk fixed in v15.4"
     };
 }
 
@@ -240,12 +283,7 @@ static NSDictionary* H5GGProfileSky162(void)
     };
 }
 
-// 0.16.2 的额外结构常量（用于精确验证与直链查找）
-static const uint64_t kSky162VersionRva      = 0x03B931F8;  // version double 常量的地址
-static const uint64_t kSky162SingletonRva    = 0x055CFB50;  // game 单例 slot
-static const uint64_t kSky162LuaStateOffset  = 0x7CF8;      // game 对象内 lua_State 字段偏移
-static const uint64_t kSky162GlobalMainThreadOff = 240;     // global->mainThread
-static const uint64_t kSky162GlobalVersionOff    = 248;     // global->versionAddress
+// 0.16.2 的额外结构常量（用于精确验证与直链查找）—— 已在文件上方统一定义
 
 // ---------------------------------------------------------------------------
 // 桥接器实现
@@ -370,11 +408,15 @@ static const uint64_t kSky162GlobalVersionOff    = 248;     // global->versionAd
 - (BOOL)useProfile:(NSString*)name
 {
     NSDictionary* p = nil;
-    if ([name isEqualToString:@"sky-7.9"] || [name isEqualToString:@"sky"]) {
-        p = H5GGProfileSky79();
+    if ([name isEqualToString:@"sky-0.16.8"] || [name isEqualToString:@"sky168"] ||
+        [name isEqualToString:@"sky-16.8"] || [name isEqualToString:@"sky-0.16"]) {
+        // [v15.4] sky-0.16 现指向 0.16.8（最新实测主二进制），0.16.2 需显式指定
+        p = H5GGProfileSky168();
     } else if ([name isEqualToString:@"sky-0.16.2"] || [name isEqualToString:@"sky162"] ||
-               [name isEqualToString:@"sky-16.2"] || [name isEqualToString:@"sky-0.16"]) {
+               [name isEqualToString:@"sky-16.2"]) {
         p = H5GGProfileSky162();
+    } else if ([name isEqualToString:@"sky-7.9"] || [name isEqualToString:@"sky"]) {
+        p = H5GGProfileSky79();
     } else if ([name isEqualToString:@"generic"]) {
         p = @{ @"imageIndex":@(0), @"baseOffset":@(0) }; // 仅 dlsym 发现
     }
@@ -382,6 +424,7 @@ static const uint64_t kSky162GlobalVersionOff    = 248;     // global->versionAd
     [_offsets removeAllObjects];
     [_offsets addEntriesFromDictionary:p];
     _profile = name;
+    if ([p[@"versionRVA"] unsignedLongLongValue]) _luaVersion = 52;
     return [self resolveFunctions];
 }
 
@@ -666,19 +709,19 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
         if ([self discoverFunctionsViaSymtab] > 0) _symbolSource = @"symtab";
     }
 
-    // [v15.3] 验证性 profile 回退（按版本优先级）：符号被 strip（光遇等）时
+    // [v15.4] 验证性 profile 回退（按版本优先级）：符号被 strip（光遇等）时
     // dlsym/symtab 都是 0，遍历主可执行文件用相对偏移定位候选 gettop，函数序言
     // 签名校验通过才采用整套偏移，杜绝「盲套偏移→跳飞崩溃」。
-    // 优先 0.16.2（gettop 0x02BE002C），再回退 7.9（0x2CEF53C）。
+    // 0.16.8（0x2CEF53C）优先，其次 0.16.2（0x02BE002C）。
     if (!_gettop && !_offsets[@"gettop"]) {
-        NSArray* profiles = @[ H5GGProfileSky162(), H5GGProfileSky79() ];
-        NSArray* names = @[ @"sky-0.16.2", @"sky-7.9" ];
+        NSArray* profiles = @[ H5GGProfileSky168(), H5GGProfileSky162() ];
+        NSArray* names = @[ @"sky-0.16.8", @"sky-0.16.2" ];
         uint64_t mainHdr = [self imageHeaderForIndex:-1];
         BOOL matched = NO;
         for (NSUInteger pi = 0; pi < profiles.count && !matched; pi++) {
             NSDictionary* sky = profiles[pi];
             uint64_t gettopOff = [sky[@"gettop"] unsignedLongLongValue];
-            // 先试主可执行文件（0.16.2 的 RVA 都相对它）
+            // 先试主可执行文件（0.16.x 的 RVA 都相对它）
             uint64_t cand = mainHdr + gettopOff;
             if (mainHdr && H5GGLooksLikeLuaGettop(cand)) {
                 NSMutableDictionary* p = [sky mutableCopy];
@@ -686,7 +729,7 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
                 [_offsets removeAllObjects];
                 [_offsets addEntriesFromDictionary:p];
                 _profile = names[pi];
-                if ([_profile containsString:@"0.16"]) _luaVersion = 52;
+                _luaVersion = 52;
                 matched = YES;
             } else {
                 // 再兼容遍历其它非系统 image（旧版本游戏把 Lua 链入 dylib）
@@ -703,7 +746,7 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
                         [_offsets removeAllObjects];
                         [_offsets addEntriesFromDictionary:p];
                         _profile = names[pi];
-                        if ([_profile containsString:@"0.16"]) _luaVersion = 52;
+                        _luaVersion = 52;
                         matched = YES;
                     }
                 }
@@ -741,26 +784,92 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     if (!_pcallk) RESOLVE(_pcallk, "dostring");
 #undef RESOLVE
 
+    // [v15.4] 关键升级：把「地址落在可执行段」提升为「函数体确实匹配该函数」。
+    // 旧的 H5GGIsExecutablePointer 只能证明地址可执行，无法排除 stale profile
+    // （游戏更新后 RVA 平移，旧地址仍落在 __text 内）。v15.3 的崩溃正是
+    // pcallk 指向一条 ret 桩仍被采用所致。这里逐函数比对机器码，不符即清零。
+    uint64_t mainHdr = [self imageHeaderForIndex:-1];
+    BOOL sigMismatch = NO;
+    {
+        uint64_t* slots[4] = {
+            (uint64_t*)&_gettop, (uint64_t*)&_settop, (uint64_t*)&_pcallk, (uint64_t*)&_tolstring
+        };
+        for (size_t i = 0; i < 4; i++) {
+            uint64_t a = (uint64_t)(uintptr_t)(*slots[i]);
+            if (!a) continue;
+            if (!H5GGAddrMatchesSig(a, &kH5GGLuaSigs[i])) {
+                *slots[i] = 0;              // 立即作废，绝不拿去调用
+                sigMismatch = YES;
+            }
+        }
+        if (sigMismatch) {
+            _symbolSource = @"mismatch";
+            _lastError = @"profile 地址与函数体特征不符（疑似游戏已更新，RVA 已失效）";
+            // loadstring / getglobal / type 没有可独立验证的唯一特征，与失效 profile
+            // 同源，一并作废——宁可停在「未就绪」，也不把可疑地址拿去调用。
+            _loadstring = NULL;
+            _getglobal  = NULL;
+            _luaType    = NULL;
+        }
+    }
+
+    // [v15.4] 运行期特征定位：profile 失效时不再直接放弃，而是按函数机器码在
+    // __text 中重新认定。要求每条特征在整段代码里「唯一命中」，命中多处即视为
+    // 不可信并跳过，宁可报错也不猜。
+    if ((sigMismatch || (!_gettop && mainHdr)) && mainHdr) {
+        uint64_t ts = 0, tsz = 0;
+        if (H5GGTextSectionRange(mainHdr, &ts, &tsz)) {
+            uint64_t addrs[8] = {0};
+            int counts[8] = {0};
+            H5GGScanLuaSignatures(ts, tsz, addrs, counts);
+            int recovered = 0;
+            for (size_t i = 0; i < kH5GGLuaSigCount; i++) {
+                if (counts[i] != 1 || !addrs[i]) continue;
+                uint64_t entry = addrs[i] + (int64_t)kH5GGLuaSigs[i].entryDelta;
+                if (!H5GGIsExecutablePointer(entry)) continue;
+                const char* n = kH5GGLuaSigs[i].name;
+                if (!strcmp(n, "gettop") && !_gettop) {
+                    _gettop = (H5GG_lua_gettop_t)(uintptr_t)entry; recovered++;
+                } else if (!strcmp(n, "settop") && !_settop) {
+                    _settop = (H5GG_lua_settop_t)(uintptr_t)entry; recovered++;
+                } else if (!strcmp(n, "pcallk") && !_pcallk) {
+                    _pcallk = (H5GG_lua_pcallk_t)(uintptr_t)entry; recovered++;
+                } else if (!strcmp(n, "tolstring") && !_tolstring) {
+                    _tolstring = (H5GG_lua_tolstring_t)(uintptr_t)entry; recovered++;
+                } else if (!strcmp(n, "loadstring") && !_loadstring) {
+                    _loadstring = (H5GG_lua_loadstring_t)(uintptr_t)entry; recovered++;
+                }
+            }
+            if (recovered) {
+                _symbolSource = @"signature";
+                _lastError = @"";
+            }
+        }
+    }
+
     BOOL hasCall = (_pcallk != NULL) || (_pcall != NULL);
     if ([_symbolSource isEqualToString:@"none"] &&
         (_gettop || _settop || _getglobal || _loadstring)) _symbolSource = @"offsets";
-    BOOL ok = _gettop && _settop && _getglobal && _luaType && _tolstring &&
-              _loadstring && hasCall;
+    // [v15.4] 执行一段 Lua 脚本只需 gettop/settop/tolstring/loadstring/pcallk 这 5 个；
+    // getglobal / type 用于深度校验（读 game 全局、类型判定），缺失时降级为「试执行」，
+    // 不再一刀切判失败 —— 特征扫描模式只能恢复前 5 个，但要保证仍可工作。
+    BOOL canRun  = _gettop && _settop && _tolstring && _loadstring && hasCall;
+    BOOL canDeep = canRun && _getglobal && _luaType;
+    BOOL ok = canRun;
 
     if (!ok) {
         NSMutableArray* missing = [NSMutableArray array];
         if (!_gettop) [missing addObject:@"gettop"];
         if (!_settop) [missing addObject:@"settop"];
-        if (!_getglobal) [missing addObject:@"getglobal"];
-        if (!_luaType) [missing addObject:@"type"];
         if (!_tolstring) [missing addObject:@"tolstring"];
         if (!_loadstring) [missing addObject:@"loadstring"];
         if (!hasCall) [missing addObject:@"pcall/pcallk"];
         _lastError = [NSString stringWithFormat:
-            @"Lua 函数解析不完整（缺少 %@）。该游戏的 Lua 常被静态链入并 strip，"
-             "请先在「版本」里选择游戏使用的 Lua 版本（光遇=5.2），"
-             "仍失败则需按版本填入自定义偏移。",
+            @"Lua 函数解析不完整（缺少 %@）。该游戏的 Lua 常被静态链入并 strip；"
+             "若版本表已过期，请更新 profile 或按版本填入自定义偏移。",
             [missing componentsJoinedByString:@", "]];
+    } else if (!canDeep) {
+        _lastError = @"";   // 可执行，但状态校验将走「试执行」路径
     } else {
         _lastError = @"";
     }
@@ -795,11 +904,13 @@ static BOOL H5GGRegionHasProtection(uint64_t address, vm_prot_t protection)
            (info.protection & protection) == protection;
 }
 
-// [v15.3] 光遇 0.16.2 完整验证（复刻 ValidateLuaMainState 返回 0 的判定）
+// [v15.3] 光遇完整验证（复刻 ValidateLuaMainState 返回 0 的判定）
 // 校验：结构布局 + stackLast 精确等式 + 三段内存保护 + mainThread==candidate
 //       + versionAddress==header+VersionRva + version==502.0
-// 只有全部吻合才认定是游戏主 lua_State，从根本上杜绝「假候选→执行→崩溃」。
-static BOOL H5GGValidateSky162State(uint64_t candidate, uint64_t header)
+// [v15.4] 版本锚点参数化：0.16.2 传 kSky162VersionRva，0.16.8 传 kSky168VersionRva。
+// 版本锚点不匹配时不再直接否决——0.16.8 的 502.0 仅被 luaL_checkversion_ 引用，
+// global+0xF8 可能指向内部副本；此时 mainthread 自引用 + 结构完整已足够强。
+static BOOL H5GGValidateSkyState(uint64_t candidate, uint64_t header, uint64_t versionRva)
 {
     H5GGLuaStateProbe s;
     memset(&s, 0, sizeof(s));
@@ -813,14 +924,25 @@ static BOOL H5GGValidateSky162State(uint64_t candidate, uint64_t header)
     if (!H5GGRegionHasProtection(s.global, VM_PROT_READ) ||
         !H5GGRegionHasProtection(s.stack, VM_PROT_READ | VM_PROT_WRITE) ||
         !H5GGRegionHasProtection(s.callInfo, VM_PROT_READ)) return NO;
-    uint64_t mainThread = 0, versionAddress = 0;
-    double version = 0.0;
-    if (!H5GGReadMem(mach_task_self(), s.global + kSky162GlobalMainThreadOff, &mainThread, 8) ||
-        !H5GGReadMem(mach_task_self(), s.global + kSky162GlobalVersionOff, &versionAddress, 8) ||
-        !H5GGReadMem(mach_task_self(), versionAddress, &version, 8)) return NO;
+    uint64_t mainThread = 0;
+    if (!H5GGReadMem(mach_task_self(), s.global + H5GG_GS_MAINTHREAD_OFF, &mainThread, 8)) return NO;
     if (mainThread != candidate) return NO;
-    if (versionAddress != header + kSky162VersionRva || version != 502.0) return NO;
+    if (versionRva) {
+        uint64_t versionAddress = 0;
+        double version = 0.0;
+        if (H5GGReadMem(mach_task_self(), s.global + H5GG_GS_VERSION_OFF, &versionAddress, 8) &&
+            H5GGReadMem(mach_task_self(), versionAddress, &version, 8)) {
+            if (versionAddress == header + versionRva && version == 502.0) return YES;
+        }
+        // 锚点不符：mainthread 自引用已通过，继续走结构判据
+    }
     return YES;
+}
+
+// 兼容旧名（0.16.2 路径）
+static BOOL H5GGValidateSky162State(uint64_t candidate, uint64_t header)
+{
+    return H5GGValidateSkyState(candidate, header, kSky162VersionRva);
 }
 
 // [v15.3] 通过 game 单例直链查找 lua_State（光遇 FindLuaMainState 第一步）
@@ -846,20 +968,42 @@ static uint64_t H5GGFindSky162StateDirect(uint64_t header)
 // 截图「lua_State 类型字节异常（112 ≠ 8）」正是旧探针按 +0 取 next 低字节(0x70=112)
 // 误判候选导致的：扫描器用错偏移找到假候选，验证器用 +8 当然校验失败；若跳过验证直接
 // 执行就会把假地址当 lua_State 调用 → EXC_BAD_ACCESS 崩溃。这里统一为权威布局。
+// [v15.4] Sky 魔改 Lua 5.2 的 lua_State 精确布局。
+// 反汇编 0.16.8 主二进制（Sky-iOS-Gold, 2026-11-24）实证：
+//   lua_gettop 0x2CEF53C : ldr x8,[x0,#0x10] / ldr x9,[x0,#0x20] / ldr x9,[x9]
+//   lua_getglobal 0x2CF1140 : ldr x8,[x0,#0x18] / ldr x0,[x8,#0x38]
+//   lua_pcallk 0x2CF217C : ldr x9,[x19,#0x38]（stack） / ldr/str [x19,#0x78]（errorJmp）
+// 与上游 5.2.4 相比：删除了 lu_byte status 字段，其后所有成员整体前移 8 字节。
 typedef struct _H5GGLuaStateProbe {
-    uint64_t next;        // +0
-    uint8_t  tt;          // +8  common header type (LUA_TTHREAD=8)
-    uint8_t  marked;      // +9
-    uint8_t  status;      // +10
-    uint8_t  _pad[5];     // +11..15
-    uint64_t top;         // +16
-    uint64_t global;      // +24
-    uint64_t callInfo;    // +32
-    uint64_t oldPC;       // +40
-    uint64_t stackLast;   // +48
-    uint64_t stack;       // +56
-    int32_t  stackSize;   // +64
+    uint64_t next;          // +0x00
+    uint8_t  tt;            // +0x08  LUA_TTHREAD = 8
+    uint8_t  marked;        // +0x09
+    uint8_t  _pad0[6];      // +0x0A..0x0F
+    uint64_t top;           // +0x10  StkId top
+    uint64_t global;        // +0x18  global_State *l_G
+    uint64_t callInfo;      // +0x20  CallInfo *ci
+    uint64_t savedpc;       // +0x28
+    uint64_t stackLast;     // +0x30  StkId stack_last
+    uint64_t stack;         // +0x38  StkId stack
+    uint64_t endCi;         // +0x40
+    uint64_t baseCi;        // +0x48
+    int32_t  stackSize;     // +0x50  int stacksize（不是 +0x40！）
+    int32_t  sizeCi;        // +0x54
+    uint16_t nCcalls;       // +0x58
+    uint16_t baseCcalls;    // +0x5A
+    uint8_t  hookmask;      // +0x5C
+    uint8_t  allowhook;     // +0x5D
+    uint8_t  _pad1[2];      // +0x5E..0x5F
+    int32_t  basehookcount; // +0x60
+    int32_t  hookcount;     // +0x64
+    uint64_t lGtValue;      // +0x68  TValue l_gt
+    uint32_t lGtTt;         // +0x70
+    uint32_t _pad2;         // +0x74
+    uint64_t errorJmp;      // +0x78  struct lua_longjmp *
+    uint64_t errfunc;       // +0x80  ptrdiff_t
 } H5GGLuaStateProbe;
+
+// Sky 在 global_State 里追加的两个字段已在文件上方定义（H5GG_GS_*）
 
 // 复刻光遇 ValidateLuaMainState 的结构判定（不含版本地址——那需要 image header，
 // 由更强的 H5GGValidateStateFull 处理）。这里做纯结构级筛选：tt==8、栈指针关系、
@@ -870,11 +1014,180 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     H5GGLuaStateProbe s;
     memset(&s, 0, sizeof(s));
     if (!H5GGReadMem(port, addr, &s, sizeof(s))) return NO;
-    if (s.tt != H5GG_LUA_TTHREAD) return NO;          // +8，权威位置
-    if (s.stackSize < 20 || s.stackSize > (1 << 20)) return NO;
+    if (s.tt != H5GG_LUA_TTHREAD) return NO;          // +0x08，权威位置
+    if (s.stackSize < 20 || s.stackSize > (1 << 20)) return NO;   // +0x50
     if (!s.global || !s.stack || !s.top || !s.stackLast || !s.callInfo) return NO;
     if (s.stack > s.top || s.top > s.stackLast + 5 * 16 || s.stackLast < s.stack) return NO;
+    if (!H5GGIsReadableRange(s.global, H5GG_GS_VERSION_OFF + 8)) return NO;
+
+    // [v15.4] 强指纹：global_State+0xF0 == 该 lua_State 自身（mainthread 自引用）。
+    // 这是扫描器区分「真主状态」与「协程/垃圾结构」的关键判据。
+    uint64_t mainThread = 0;
+    if (H5GGReadMem(port, s.global + H5GG_GS_MAINTHREAD_OFF, &mainThread, 8) && mainThread == addr) {
+        return YES;
+    }
+
+    // 无自引用时退化为结构判据：ci->func 必须落在 [stack, top] 内
+    uint64_t func = 0;
+    if (!H5GGReadMem(port, s.callInfo, &func, 8)) return NO;
+    if (func < s.stack || func > s.top) return NO;
     return YES;
+}
+
+// ===========================================================================
+// [v15.4] 运行期 Lua 函数定位：机器码特征（不依赖任何硬编码 RVA）
+//
+// 为什么需要这一层：RVA 是「某个版本二进制里的坐标」。游戏每次更新，前面任何
+// 一处代码变动都会让后面所有函数整体平移；固定坐标必然失效，而失效后仍然拿去
+// 调用就是 EXC_BAD_ACCESS。所以正确做法是——用函数自身的机器码特征去认它。
+//
+// 下列特征全部取自 0.16.8 主二进制（Sky-iOS-Gold 2026-11-24）实测，
+// 并在整个 __text（60MB / 约 1500 万条指令）中验证过唯一性：
+//   gettop     28B @ 入口       唯一
+//   settop     24B @ 入口+0x0C  唯一
+//   pcallk     32B @ 入口       唯一
+//   tolstring  24B @ 入口+0x10  唯一
+// 全部不含 bl（相对分支偏移会随布局变化），因此可跨小版本复用。
+// ===========================================================================
+typedef struct _H5GGFuncSig {
+    const char* name;
+    const uint8_t* bytes;
+    uint32_t len;
+    int32_t entryDelta;     // 命中位置 → 函数入口（负值表示入口在命中点之前）
+} H5GGFuncSig;
+
+// lua_gettop：计数 = (L->top - L->ci->func - 1) / sizeof(TValue)
+static const uint8_t kH5GGSigGetTop[] = {
+    0xFD,0x7B,0xBF,0xA9, 0xFD,0x03,0x00,0x91,
+    0x08,0x08,0x40,0xF9, 0x09,0x10,0x40,0xF9, 0x29,0x01,0x40,0xF9,
+    0x08,0x01,0x09,0xCB, 0x08,0x41,0x00,0xD1
+};
+// lua_settop：负索引分支 + L->top = L->ci->func + idx + 1
+static const uint8_t kH5GGSigSetTop[] = {
+    0xFD,0x7B,0xBF,0xA9, 0xFD,0x03,0x00,0x91,
+    0x08,0x10,0x40,0xF9, 0x09,0x01,0x40,0xF9,
+    0x28,0x51,0x21,0x8B, 0x08,0x41,0x00,0x91
+};
+// lua_pcallk：40 字节栈帧 + errfunc==0 分支（cbz w3）
+static const uint8_t kH5GGSigPcallk[] = {
+    0xFF,0x03,0x01,0xD1, 0xF6,0x57,0x01,0xA9,
+    0xF4,0x4F,0x02,0xA9, 0xFD,0x7B,0x03,0xA9,
+    0xFD,0xC3,0x00,0x91, 0xF4,0x03,0x02,0xAA,
+    0xF3,0x03,0x00,0xAA, 0x83,0x01,0x00,0x34
+};
+// lua_tolstring：保存 L/idx/len，然后 index2addr + cmp w1,#1
+static const uint8_t kH5GGSigTolstr[] = {
+    0xF3,0x03,0x02,0xAA, 0xF5,0x03,0x01,0xAA, 0xF4,0x03,0x00,0xAA,
+    0x09,0x10,0x40,0xF9, 0x3F,0x04,0x00,0x71, 0x2B,0x01,0x00,0x54
+};
+// luaL_loadstring：mov x19,x1 / mov x20,x0 / mov x0,x1（随后 bl strlen）
+// 该序列在 0.16.8 中有 3 处命中，靠「函数体内存在指向自身的 adr（静态 reader getS）」
+// 唯一确定真正的 luaL_loadstring（其余两处无此特征）。
+static const uint8_t kH5GGSigLoadStr[] = {
+    0xFF,0xC3,0x00,0xD1, 0xF4,0x4F,0x01,0xA9, 0xFD,0x7B,0x02,0xA9,
+    0xFD,0x83,0x00,0x91, 0xF3,0x03,0x01,0xAA, 0xF4,0x03,0x00,0xAA,
+    0xE0,0x03,0x01,0xAA
+};
+
+static const H5GGFuncSig kH5GGLuaSigs[] = {
+    // entryDelta = 函数入口 - 特征命中位置（有符号）
+    { "gettop",    kH5GGSigGetTop,    sizeof(kH5GGSigGetTop),     0 },
+    { "settop",    kH5GGSigSetTop,    sizeof(kH5GGSigSetTop),    -4 },
+    { "pcallk",    kH5GGSigPcallk,    sizeof(kH5GGSigPcallk),     0 },
+    { "tolstring", kH5GGSigTolstr,    sizeof(kH5GGSigTolstr),   -16 },
+    { "loadstring",kH5GGSigLoadStr,   sizeof(kH5GGSigLoadStr),    0 },
+};
+static const size_t kH5GGLuaSigCount = sizeof(kH5GGLuaSigs) / sizeof(kH5GGLuaSigs[0]);
+// loadstring 在表中的下标（需要额外的「函数内 adr 自引用」判据）
+#define H5GG_SIG_IDX_LOADSTRING 4
+
+// 校验「某个地址处确实是该函数」（用于否决 stale profile）
+static BOOL H5GGAddrMatchesSig(uint64_t entry, const H5GGFuncSig* s)
+{
+    if (!entry || !s) return NO;
+    uint64_t at = entry + (int64_t)s->entryDelta;
+    if (!H5GGIsExecutablePointer(at)) return NO;
+    if (!H5GGIsExecutablePointer(at + s->len - 1)) return NO;
+    return memcmp((const void*)(uintptr_t)at, s->bytes, s->len) == 0;
+}
+
+// 取指定 image 的 __TEXT,__text 运行时区间
+static BOOL H5GGTextSectionRange(uint64_t header, uint64_t* outStart, uint64_t* outSize)
+{
+    if (!outStart || !outSize) return NO;
+    *outStart = 0; *outSize = 0;
+    const struct mach_header_64* hdr = (const struct mach_header_64*)(uintptr_t)header;
+    if (!hdr || hdr->magic != MH_MAGIC_64) return NO;
+    const uint8_t* p = (const uint8_t*)hdr + sizeof(struct mach_header_64);
+    const uint8_t* end = p + hdr->sizeofcmds;
+    for (uint32_t c = 0; c < hdr->ncmds && p + 8 <= end; c++) {
+        uint32_t cmd = *(const uint32_t*)p;
+        uint32_t cmdsize = *(const uint32_t*)(p + 4);
+        if (cmdsize < 8 || p + cmdsize > end) break;
+        if (cmd == LC_SEGMENT_64) {
+            const struct segment_command_64* seg = (const struct segment_command_64*)p;
+            if (strcmp(seg->segname, "__TEXT") == 0) {
+                const struct section_64* sect =
+                    (const struct section_64*)(p + sizeof(struct segment_command_64));
+                for (uint32_t i = 0; i < seg->nsects; i++, sect++) {
+                    if (strcmp(sect->sectname, "__text") == 0) {
+                        // 运行时地址 = 加载基址 + (section 相对 vmaddr 的偏移)
+                        *outStart = header + (sect->addr - seg->vmaddr);
+                        *outSize = sect->size;
+                        return YES;
+                    }
+                }
+            }
+        }
+        p += cmdsize;
+    }
+    return NO;
+}
+
+// loadstring 专用判据：真正的 luaL_loadstring 会 adr 引用自身内部的静态 reader(getS)。
+// 其余同形代码（如 luaL_loadfilex 变体）没有这一自引用，据此唯一区分。
+static BOOL H5GGHasInternalAdr(uint64_t entry, uint64_t textStart, uint64_t textSize)
+{
+    if (!entry || entry + 0x40 > textStart + textSize) return NO;
+    const uint8_t* base = (const uint8_t*)(uintptr_t)entry;
+    for (uint64_t k = 0; k < 0x40; k += 4) {
+        uint32_t w = *(const uint32_t*)(base + k);
+        if ((w & 0x9F000000) != 0x10000000) continue;   // ADR（非 ADRP）
+        int64_t immlo = (w >> 29) & 3;
+        int64_t immhi = (w >> 5) & 0x7FFFF;
+        int64_t imm = (immhi << 2) | immlo;
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        int64_t tgt = (int64_t)(entry + k) + imm;
+        int64_t delta = tgt - (int64_t)entry;
+        if (delta > -0x100 && delta < 0x40) return YES;
+    }
+    return NO;
+}
+
+// 一次遍历同时匹配全部特征；返回每个特征的命中次数与首个命中地址
+static void H5GGScanLuaSignatures(uint64_t textStart, uint64_t textSize,
+                                  uint64_t* outAddrs, int* outCounts)
+{
+    for (size_t i = 0; i < kH5GGLuaSigCount; i++) { outAddrs[i] = 0; outCounts[i] = 0; }
+    if (!textStart || textSize < 64) return;
+    const uint8_t* base = (const uint8_t*)(uintptr_t)textStart;
+    for (uint64_t off = 0; off + 40 <= textSize; off += 4) {
+        uint8_t b = base[off];
+        // 快速分派：五条特征首字节分别是 FD / FD / FF / F3 / FF
+        if (b != 0xFD && b != 0xFF && b != 0xF3) continue;
+        for (size_t i = 0; i < kH5GGLuaSigCount; i++) {
+            const H5GGFuncSig* s = &kH5GGLuaSigs[i];
+            if (s->bytes[0] != b) continue;
+            if (off + s->len > textSize) continue;
+            if (memcmp(base + off, s->bytes, s->len) == 0) {
+                if (i == H5GG_SIG_IDX_LOADSTRING &&
+                    !H5GGHasInternalAdr(textStart + off, textStart, textSize)) continue;
+                if (outCounts[i] == 0) outAddrs[i] = textStart + off;
+                outCounts[i]++;
+                if (outCounts[i] > 8) break;   // 过多命中视为不可信，提前退出该特征
+            }
+        }
+    }
 }
 
 - (int)scanForLuaStates:(int)maxStates
@@ -886,7 +1199,10 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 
     // [v15.3] 光遇 0.16.2：优先走 game 单例直链，精确验证通过就直接返回，
     // 不做全内存盲扫（既快又不会误判假候选）。
-    if (_luaVersion == 52 && ([_profile containsString:@"0.16"] || [_profile containsString:@"162"])) {
+    // [v15.4] 仅 0.16.2 有该单例 RVA；0.16.8 单例地址未知，走结构扫描。
+    NSNumber* scanVerRva = _offsets[@"versionRVA"];
+    if (_luaVersion == 52 && scanVerRva && [scanVerRva isKindOfClass:NSNumber.class] &&
+        [scanVerRva unsignedLongLongValue] == kSky162VersionRva) {
         uint64_t header = [self imageHeaderForIndex:-1];
         uint64_t direct = header ? H5GGFindSky162StateDirect(header) : 0;
         if (direct) {
@@ -962,8 +1278,9 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 - (BOOL)validateCurrentState
 {
     if (!_luaState) { _lastError = @"未设置 lua_State"; return NO; }
-    if (!_getglobal || !_luaType || !_settop || !_tolstring) {
-        _lastError = @"Lua 函数指针未就绪"; return NO;
+    // [v15.4] 核心函数是 gettop/settop/tolstring；getglobal/type 仅在深度校验时需要
+    if (!_gettop || !_settop || !_tolstring) {
+        _lastError = @"Lua 核心函数未就绪（需 gettop/settop/tolstring）"; return NO;
     }
     // 注入模式（同地址空间）才可直接调用；跨进程拒绝执行
     if (_port != mach_task_self()) {
@@ -971,15 +1288,26 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
         return NO;
     }
     // [v15.3] 结构校验（读内存）任意线程可做，不依赖具体执行线程。
+    // [v15.4] 用 profile 的 versionRVA 精确判断代次，避免 "0.16.8" 被子串 "0.16" 误判。
     void* L = (void*)(uintptr_t)_luaState;
-    if (_luaVersion == 52 && ([_profile containsString:@"0.16"] || [_profile containsString:@"162"])) {
+    NSNumber* verRva = _offsets[@"versionRVA"];
+    if (_luaVersion == 52 && verRva && [verRva isKindOfClass:NSNumber.class] &&
+        [verRva unsignedLongLongValue] != 0) {
         uint64_t header = [self imageHeaderForIndex:-1];
-        if (!H5GGValidateSky162State(_luaState, header)) {
-            _lastError = @"lua_State 未通过 0.16.2 精确校验（版本地址/主线程自引用不符）";
+        if (!H5GGValidateSkyState(_luaState, header, [verRva unsignedLongLongValue])) {
+            _lastError = @"lua_State 未通过精确校验（版本锚点 / 主线程自引用不符）";
             return NO;
         }
     } else if (![self probeStateLayout:L]) {
         return NO;
+    }
+
+    // [v15.4] 特征扫描模式只恢复了核心函数，没有 getglobal/type 时无法读 game 全局；
+    // 此时结构校验（tt==8 + 栈关系 + mainthread 自引用 + 内存保护）已足以确认身份，
+    // 直接放行，避免为了"再验一次"而放弃整个可用状态。
+    if (!_getglobal || !_luaType) {
+        _lastError = @"";
+        return YES;
     }
 
     // getglobal/type 是真实 Lua 调用，必须在正确的 Lua 线程执行。
@@ -1012,48 +1340,50 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 {
     if (_luaVersion != 52) return YES;
     const uint64_t addr = (uint64_t)L;
-    if (!H5GGIsReadableRange(addr, 96)) {
+    if (!H5GGIsReadableRange(addr, sizeof(H5GGLuaStateProbe))) {
         _lastError = @"lua_State 指针不可读";
         return NO;
     }
-    const uint8_t* p = (const uint8_t*)L;
-    uint8_t tt = p[8];                       // CommonHeader: next(8) + tt(1)
-    if (tt != 8) {                            // LUA_TTHREAD
-        _lastError = [NSString stringWithFormat:@"lua_State 类型字节异常（%u ≠ 8）", tt];
+    H5GGLuaStateProbe s;
+    memset(&s, 0, sizeof(s));
+    memcpy(&s, L, sizeof(s));
+    if (s.tt != H5GG_LUA_TTHREAD) {           // +0x08 CommonHeader.tt
+        _lastError = [NSString stringWithFormat:@"lua_State 类型字节异常（%u ≠ 8）", s.tt];
         return NO;
     }
-    int stackSize = 0;
-    memcpy(&stackSize, p + 64, sizeof(int));
-    if (stackSize < 20 || stackSize > (1 << 20)) {
-        _lastError = [NSString stringWithFormat:@"lua_State 栈容量异常（%d）", stackSize];
+    // [v15.4] stacksize 在 +0x50（Sky 删了 status，整体前移 8）；旧代码读 +0x40（size_ci）
+    if (s.stackSize < 20 || s.stackSize > (1 << 20)) {
+        _lastError = [NSString stringWithFormat:@"lua_State 栈容量异常（%d）", s.stackSize];
         return NO;
     }
-    uint64_t top = 0, global = 0, stack = 0, stackLast = 0;
-    memcpy(&top, p + 16, 8);
-    memcpy(&global, p + 24, 8);
-    memcpy(&stack, p + 56, 8);
-    memcpy(&stackLast, p + 48, 8);
-    if (!global || !stack || !top || !stackLast ||
-        stack > top || top > stackLast + 5 * 16) {
+    if (!s.global || !s.stack || !s.top || !s.stackLast ||
+        s.stack > s.top || s.top > s.stackLast + 5 * 16) {
         _lastError = @"lua_State 栈指针区间非法";
         return NO;
     }
-    if (!H5GGIsReadableRange(global, 64)) {
+    if (!H5GGIsReadableRange(s.global, H5GG_GS_VERSION_OFF + 8)) {
         _lastError = @"lua_State->global 不可读";
+        return NO;
+    }
+    // [v15.4] mainthread 自引用（global+0xF0 == 自身）是最强指纹
+    uint64_t mt = 0;
+    if (H5GGReadMem(mach_task_self(), s.global + H5GG_GS_MAINTHREAD_OFF, &mt, 8) && mt != addr) {
+        _lastError = @"lua_State 不是该 global 的 mainthread（可能是协程）";
         return NO;
     }
     return YES;
 }
 
-// [v15.3] 懒加载游戏 runloop。仅 0.16.2 profile + 注入模式时才需要；
-// 找不到就返回 NULL，调用方退化为 UI 主线程（保持旧版本兼容）。
+// [v15.4] 懒加载游戏 runloop。任何 Sky profile（带 versionRVA）在注入模式下都需要：
+// 宿主 lua_State 属于游戏的 "MainThread"，在 UI 线程调用会抢栈崩溃。
 - (CFRunLoopRef)gameRunLoopForBridge
 {
     if (_gameLoopResolved) return _gameRunLoop;
     _gameLoopResolved = YES;
-    if (_port == mach_task_self() &&
-        (_luaVersion == 52) &&
-        ([_profile containsString:@"0.16"] || [_profile containsString:@"162"])) {
+    NSNumber* verRva = _offsets[@"versionRVA"];
+    BOOL isSky = (verRva && [verRva isKindOfClass:NSNumber.class] &&
+                  [verRva unsignedLongLongValue] != 0);
+    if (_port == mach_task_self() && _luaVersion == 52 && isSky) {
         _gameRunLoop = H5GGFindGameRunLoop();
     }
     return _gameRunLoop;

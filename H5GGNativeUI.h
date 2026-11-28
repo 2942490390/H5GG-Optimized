@@ -1150,11 +1150,16 @@ static dispatch_queue_t H5GGSearchQueue(void)
     // [v11] 原来把所有键拼成一行，屏幕上几乎无法阅读；改为三条要点
     NSString* err = [st[@"error"] description] ?: @"";
     // [v15.3] 显示 profile + 核心函数（真正决定能否执行的 7 个）+ 总数
+    // [v15.4] 追加来源标识：signature = 偏移失效后按机器码特征自愈成功
     NSString* profile = st[@"profile"] ?: @"none";
-    NSString* line1 = [NSString stringWithFormat:@"核心 %@/%@ · 函数 %@/%@ · %@ · Lua %@",
+    NSString* src = st[@"symbolSource"] ?: @"none";
+    NSString* srcTag = @"";
+    if ([src isEqualToString:@"signature"])      srcTag = @" · 特征自愈";
+    else if ([src isEqualToString:@"mismatch"])  srcTag = @" · ⚠偏移失效";
+    NSString* line1 = [NSString stringWithFormat:@"核心 %@/%@ · 函数 %@/%@ · %@ · Lua %@%@",
                        st[@"coreResolved"] ?: @0, st[@"coreTotal"] ?: @7,
                        st[@"resolved"] ?: @0, st[@"resolvedTotal"] ?: @12,
-                       profile, st[@"luaVersion"] ?: @"auto"];
+                       profile, st[@"luaVersion"] ?: @"auto", srcTag];
     NSString* line2 = [NSString stringWithFormat:@"state %@ · pid %@ · helper %@",
                        st[@"state"] ?: @"0x0", st[@"pid"] ?: @0,
                        [st[@"helpersInstalled"] boolValue] ? @"已装" : @"未装"];
