@@ -132,50 +132,16 @@ extern h5ggEngine* h5gg;
     if (!host) return;
 
     if (!self.container) {
+        // [v15.3] 纯 HTML 全屏窗口：复刻原版 H5GG 运行 HTML 的行为——
+        // 运行后整个窗口只保留 HTML 页面本身，不再叠加任何原生返回胶囊 / 标题 /
+        // 关闭按钮 / 悬浮球，做到「零遮挡」。原版里 HTML 通过 h5gg.close() 自行
+        // 退出；这里额外保留一个不可见的长按手势作为兜底（不占屏幕、不遮挡内容）。
         self.container = [[UIView alloc] initWithFrame:host.bounds];
-        self.container.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
+        self.container.backgroundColor = [UIColor blackColor];
         self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.container.clipsToBounds = YES;
 
-        // 返回胶囊：始终浮在最上层，避免被网页内容盖住
-        UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
-        back.frame = CGRectMake(10, 10, 96, 30);
-        back.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-        back.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
-        [back setTitle:@"← H5GG" forState:UIControlStateNormal];
-        [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        back.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-        back.layer.cornerRadius = 15;
-        back.layer.borderWidth = 0.7;
-        back.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-        back.tag = 9001;
-        [back addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-        [self.container addSubview:back];
-
-        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(114, 10, host.bounds.size.width - 174, 30)];
-        _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
-        _titleLabel.font = [UIFont systemFontOfSize:10];
-        _titleLabel.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
-        _titleLabel.textAlignment = NSTextAlignmentRight;
-        _titleLabel.tag = 9002;
-        [self.container addSubview:_titleLabel];
-
-        // 右上角关闭：HTML 页面经常自绘全屏热区，只有一个左上角胶囊不一定点得到
-        UIButton* x = [UIButton buttonWithType:UIButtonTypeCustom];
-        x.frame = CGRectMake(host.bounds.size.width - 40, 10, 30, 30);
-        x.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-        x.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
-        [x setTitle:@"✕" forState:UIControlStateNormal];
-        [x setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        x.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-        x.layer.cornerRadius = 15;
-        x.layer.borderWidth = 0.7;
-        x.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-        x.tag = 9003;
-        [x addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-        [self.container addSubview:x];
-
-        // 长按整页 2.5s 也可返回（防止网页吞掉触摸时出不来）
+        // 不可见的返回兜底手势：长按 2.5s 回主界面。无按钮、无标题，不遮挡页面。
         UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pageLongPress:)];
         lp.minimumPressDuration = 2.5;
         lp.cancelsTouchesInView = NO;
@@ -187,11 +153,10 @@ extern h5ggEngine* h5gg;
     if (!self.webView) {
         self.webView = [[UIWebView alloc] initWithFrame:self.container.bounds];
         self.webView.delegate = self;
-        self.webView.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
-        self.webView.opaque = NO;
-        self.webView.scrollView.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
-        for (UIView* v in self.webView.scrollView.subviews)
-            if ([v isKindOfClass:NSClassFromString(@"UIWebBrowserView")]) v.backgroundColor = [UIColor clearColor];
+        self.webView.backgroundColor = [UIColor blackColor];
+        self.webView.opaque = YES;                 // 纯 HTML 页面占满，不留任何原生底色
+        self.webView.scrollView.backgroundColor = [UIColor blackColor];
+        self.webView.scrollView.bounces = NO;      // 无回弹露底
     }
     self.webView.frame = self.container.bounds;
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -201,10 +166,11 @@ extern h5ggEngine* h5gg;
     [host addSubview:self.container];
     [host bringSubviewToFront:self.container];
 
-    // [v15.2] 全窗口 HTML 运行时，悬浮球会被 container 盖住导致"长按切回"失效。
-    // 把悬浮球重新置顶，保证用户在网页里随时能长按它切回主界面。
+    // [v15.3] 纯 HTML 窗口：隐藏悬浮球，运行期间屏幕上只有 HTML 页面。
+    // 关闭时恢复显示（见 performClose）。返回主界面靠 HTML 调 h5gg.close()
+    // 或不可见的长按手势，不再需要悬浮球置顶。
     UIView* ball = [host viewWithTag:0x48554747];
-    if (ball) [host bringSubviewToFront:ball];
+    if (ball) ball.hidden = YES;
 }
 
 - (void)pageLongPress:(UILongPressGestureRecognizer*)g
@@ -220,7 +186,6 @@ extern h5ggEngine* h5gg;
     _closing = NO;
     _didInject = NO;
     self.pageTitle = title ?: @"HTML";
-    _titleLabel.text = self.pageTitle;
     [self.webView loadHTMLString:(html ?: @"") baseURL:[NSURL fileURLWithPath:NSHomeDirectory()]];
     [self.delegate runnerDidOpenPage:self.pageTitle];
 }
@@ -238,7 +203,6 @@ extern h5ggEngine* h5gg;
     _closing = NO;
     _didInject = NO;
     self.pageTitle = title.length ? title : url;
-    _titleLabel.text = self.pageTitle;
     [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
     [self.delegate runnerDidOpenPage:self.pageTitle];
 }
@@ -352,8 +316,10 @@ extern h5ggEngine* h5gg;
     if (h5gg) {
         ctx[@"h5gg"] = h5gg;
         ctx[@"window"][@"h5gg"] = h5gg;
+        // [v15.3] 纯 HTML 窗口：给页面一个不改原生 UI 也能退出的全局函数
+        ctx[@"__h5gg_close"] = ^(void){ [h5gg closeRunner]; };
     }
-    ctx[@"__h5gg_version"] = @"15.2";
+    ctx[@"__h5gg_version"] = @"15.3";
     ctx[@"h5gg_internel_version"] = @12.0;
 }
 
@@ -443,6 +409,10 @@ extern h5ggEngine* h5gg;
     _didInject = NO;
     _closing = NO;
     self.pageTitle = nil;
+    // [v15.3] 关闭纯 HTML 窗口后恢复悬浮球显示，回到主界面。
+    UIWindow* host = H5GGAlertHostWindow();
+    UIView* ball = [host viewWithTag:0x48554747];
+    if (ball) ball.hidden = NO;
     [self.delegate runnerDidClose];
 }
 
