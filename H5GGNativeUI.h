@@ -1024,10 +1024,38 @@ static dispatch_queue_t H5GGSearchQueue(void)
                 NSDictionary* st = [h5gg luaBridgeStatus];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     H5GGBridgeVC* ss = ws; if (!ss) return;
+                    NSArray* list = st[@"candidateList"] ?: @[];
                     NSString* m = [NSString stringWithFormat:@"扫描到 %d 个 lua_State", n];
                     NSString* e = [st[@"error"] description] ?: @"";
                     [ss log:[NSString stringWithFormat:@"%@ %@%@", n > 0 ? @"✓" : @"✗", m,
                              e.length ? [NSString stringWithFormat:@" · %@", e] : @""]];
+                    if (list.count) {
+                        // [v15.1] 自动采用首个候选，并把全部地址列出来供切换 ——
+                        // 旧版只报数量不给地址，用户根本无法填「设置State」。
+                        NSString* first = list.firstObject;
+                        ss.stateField.text = first;
+                        BOOL okSet = [h5gg luaBridgeSetState:first];
+                        [ss log:[NSString stringWithFormat:@"已选用首个候选 %@ %@", first, okSet ? @"✓" : @"✗"]];
+                        for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
+                            [ss log:[NSString stringWithFormat:@"  候选%ld: %@", (long)(i + 1), list[i]]];
+                        }
+                        if (list.count > 1) {
+                            NSMutableArray* items = [NSMutableArray array];
+                            for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
+                                NSString* addr = list[i];
+                                NSString* sub = (i == 0) ? @"首个候选（已自动选用）" : @"点按切换为此状态";
+                                [items addObject:[H5GGActionItem title:addr subtitle:sub icon:@"bolt.fill" handler:^{
+                                    H5GGBridgeVC* s2 = ws; if (!s2) return;
+                                    s2.stateField.text = addr;
+                                    BOOL ok2 = [h5gg luaBridgeSetState:addr];
+                                    [s2 log:[NSString stringWithFormat:@"%@ 切换到 %@ · 请点「验证」确认", ok2 ? @"✓" : @"✗", addr]];
+                                    [H5GGNativeToast show:ok2 ? @"已切换 lua_State" : @"该地址未通过结构校验"];
+                                    [s2 refresh];
+                                }]];
+                            }
+                            [H5GGActionSheet showTitle:@"选择 lua_State" items:items];
+                        }
+                    }
                     [H5GGNativeToast show:n > 0 ? m : @"未发现 lua_State"];
                     [ss refresh];
                 });

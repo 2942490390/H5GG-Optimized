@@ -923,6 +923,13 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     d[@"pid"] = @(_pid);
     d[@"inProcess"] = @(_port == mach_task_self());
     d[@"candidates"] = @(_candidates.count);
+    // [v15.1] 把候选地址一并返回，否则用户只看到"扫描到 N 个"却拿不到具体地址，
+    // 无法填进桥接页的「设置State」输入框。
+    NSMutableArray* candidateList = [NSMutableArray arrayWithCapacity:_candidates.count];
+    for (NSNumber* num in _candidates) {
+        [candidateList addObject:[NSString stringWithFormat:@"0x%llX", num.unsignedLongLongValue]];
+    }
+    d[@"candidateList"] = candidateList;
     d[@"functionsReady"] = @(_gettop && _settop && _getglobal && _luaType && _tolstring && _loadstring && (_pcallk || _pcall));
     d[@"helpersInstalled"] = @(_helpersInstalled);
     d[@"error"] = _lastError ?: @"";
