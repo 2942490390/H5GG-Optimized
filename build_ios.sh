@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 13.0.0-studio
+Version: 14.0.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v13 Studio - iOS mod engine. gglua is now a complete GameGuardian-compatible memory API layer: searchNumber/refineNumber/searchFuzzy/searchAddress with the exact Android argument order, getResults with all filters, a real saved list (add/get/remove/clear/load/save), loadResults, saveVariable, allocatePage, bytes, require, searchPointer; every entry validates arguments and reports lastError instead of crashing. Bottom tab is native Liquid Glass (UIGlassEffect on iOS 26, ultraThin material + specular on older systems, theme-aware). Crash fixes from v12 kept: main-thread marshalling for h5gg.openHTML/JS, verified LC_SYMTAB reads, Lua calls serialized on the main thread. Nearby search rolls back on 0 hits and frees old regions. Memory viewer shows up to 4 live types per row; pointer chains show module + base + offset. TrollStore .tipa is rebuilt from this same dylib.
+Description: H5GG v14 Studio - iOS mod engine. Fixes: nearby search cross-type chaining (ScanMatches used target-process base against a local pointer, producing garbage slides - now uses region-relative offset); script editor input restored (removed global user-select/touch-callout:none CSS on inputs, re-enabled long-press caret gestures); JSContext writes marshalled to main thread with exception guards; KVC JSContext fallback on didFinishLoad; memory viewer no longer forces I32 display and allows deselecting any type; compact UI (smaller fonts, rows, buttons); built-in Sky event template picker from lua事件详细.md (1337 events, 25 common ones with parameter defaults). WKWebView migration pattern from h5gg-ios27 analysed (weak message proxy + prompt sync bridge + main-thread serial engine queue); v13 gglua/GameGuardian API parity, native Liquid Glass tab, crash fixes and TrollStore tipa kept.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb"

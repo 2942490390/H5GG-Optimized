@@ -508,8 +508,18 @@ class JJMemoryEngine
     }
 
     // 统计缓冲区内命中位置（用于邻近搜索，避免为每次命中构造 map 节点）
+    //
+    // [v14 关键修复] buffer 是 RegionAccessor::data() 返回的**本进程**指针
+    // （vm_remap 的映射地址或 chunk.data()），regionBase 是**目标进程**的远端地址。
+    // v11~v13 用 (p - regionBase) 计算 slide —— 两个不同地址空间相减，结果是垃圾值，
+    // 于是邻近搜索命中后写入的 slide 全部越界/错位，下一次以这些错误地址为中心再搜必然 0 命中。
+    // 这正是"先 i32 搜 1 → 邻近 F32 搜 10.0 → 邻近 I64 搜 100 搜不到"的根因：
+    // 第一次邻近写入的就是错误地址，第二次建立在错误地址之上。
+    //
+    // 正确做法：slide 必须是"相对 region 起始的偏移"。
+    // 调用方传入 buffer 本身对应的 region 偏移 posBuffer，命中 p 的偏移 = posBuffer + (p - buffer)。
     size_t ScanMatches(uint64_t buffer, uint64_t size, const void* target, int type,
-                       vector<uint32_t>& out, uint64_t regionBase, size_t limit)
+                       vector<uint32_t>& out, uint64_t posBuffer, size_t limit)
     {
         int len = JJ_Search_Type_Len[type];
         if (len <= 0 || size < (uint64_t)len) return 0;
@@ -519,7 +529,7 @@ class JJMemoryEngine
         size_t count = 0;
         while (p <= end) {
             if (JJMatch((const uint8_t*)p, type, target, float_tolerance)) {
-                out.push_back((uint32_t)(p - regionBase));
+                out.push_back((uint32_t)(posBuffer + (p - buffer)));
                 if (++count >= limit) break;
             }
             p += len;
@@ -1084,8 +1094,9 @@ public:
                     if (usable < (size_t)len) break;
 
                     vector<uint32_t> hits;
+                    // [v14] 传 pos（该本地指针对应的 region 偏移），不是远端的 rbase
                     ScanMatches((uint64_t)p, usable, target, type, hits,
-                                rbase, kJJMaxResults - newCount);
+                                pos, kJJMaxResults - newCount);
                     if (!hits.empty()) {
                         if (!nr) nr = new result_region(rbase, rsize);
                         for (size_t k = 0; k < hits.size(); k++)
