@@ -1,0 +1,12 @@
+# H5GG Studio v14.0.0-studio — artifact checksums
+# MD5
+f9a53168230fb2cb891cb02475634fba  H5GG.dylib
+5ebb2054cff786815f325191dd2393b2  com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb
+16ac9cd09bd69ce4413022d6a69f4ca3  TrollStore_H5GG_14.0.0.tipa
+14fa6db0961c83c9277af5f2e009fdae  H5GG-Optimized-source.zip
+
+# SHA-256
+eb00e4303aa6b4ae22784e9745fed11d79675850353a345ece582915d63ff856  H5GG.dylib
+8451ba076286118a3043cb11b97fa1735709de1b1ba133292187746b2bdfccd6  com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb
+5739b44f4372bd2a9124872aafefad03718253ef986c9bfd678fa7f97fdc9837  TrollStore_H5GG_14.0.0.tipa
+fb1460b2abbac5bf825b38d733591f3fe17f02dbea982b3682de2406883d77df  H5GG-Optimized-source.zip

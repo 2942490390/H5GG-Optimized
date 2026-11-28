@@ -42,6 +42,7 @@ objc_method_pointer g_orig_didCreateJavaScriptContext=NULL;
 -(void)setAction:(NSString*)name callback:(id)block;
 -(NSString*)evalJS:(NSString*)code;
 -(NSString*)getValueByName:(NSString*)name;
+-(void)focusScriptEditor;
 
 @end
 //@interface CALayer()
@@ -135,11 +136,10 @@ objc_method_pointer g_orig_didCreateJavaScriptContext=NULL;
                             //break;
                         }
                     }
-                    // [卡死修复] 禁用长按文本选择/放大镜/Callout：长按 UIWebView 会弹出系统选择菜单，
-                    // 与悬浮窗自定义手势、JS 桥接争抢主线程，出现"长按后点不动"。游戏工具界面无需文本选择。
-                    if ([gestureRecognizer isKindOfClass:UILongPressGestureRecognizer.class]) {
-                        gestureRecognizer.enabled = NO;
-                    }
+                    // [v14 输入修复] 旧版本禁用所有长按手势，连带把输入框的光标定位/选择/放大镜
+                    // 一起禁掉了 —— 双击/长按 textarea 无反应，表现为"输入框无法输入"。
+                    // 现在保留 UIWebView 内部的长按手势（输入必需），只禁用悬浮窗自身的拖拽手势
+                    // 与它的竞争（在 drag.delegate 中按 dragableRect 判定，已无冲突）。
                 }
                 break;
             }
@@ -220,16 +220,59 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 -(void)setAction:(NSString*)name callback:(id)block
 {
-    [self.actions setValue:block forKey:name];
-    
-    if(self.jscontext) self.jscontext[name] = block;
+    if (!name.length) return;
+    NSMutableDictionary* actions = self.actions;
+    if (!actions) return;
+    @synchronized (actions) { actions[name] = block ?: [NSNull null]; }
+    // [v14 崩溃修复] JSContext 只能在创建它的线程（WebThread/主线程）写。
+    // setAction 常被 JS 桥接线程调用，直接写会触发 UI/Web 线程断言崩溃。
+    JSContext* ctx = self.jscontext;
+    if (!ctx) return;
+    if ([NSThread isMainThread]) {
+        @try { ctx[name] = block; }
+        @catch (NSException* e) { NSLog(@"setAction %@ failed: %@", name, e); }
+    } else {
+        __weak FloatMenu* ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            JSContext* c = ws.jscontext;
+            if (c) {
+                @try { c[name] = block; }
+                @catch (NSException* e) { NSLog(@"setAction(delayed) %@ failed: %@", name, e); }
+            }
+        });
+    }
 }
 
 -(NSString*)evalJS:(NSString*)code
 {
     //这里的js错误window.onerror似乎捕获不到, 只能setExceptionHandler捕获
     // window.error可以捕获stringByEvaluatingJavaScriptFromString的js错误
-    return [[self.jscontext evaluateScript:code] toString];
+    JSContext* ctx = self.jscontext;
+    if (!ctx || !code.length) return @"";
+    NSString* out = @"";
+    @try {
+        JSValue* v = [ctx evaluateScript:code];
+        out = v && !v.isUndefined && !v.isNull ? [v toString] : @"";
+    } @catch (NSException* e) {
+        NSLog(@"evalJS exception: %@", e);
+        out = @"";
+    }
+    return out;
+}
+
+// [v14 输入修复] 供原生层调用：把焦点与光标放进 HTML 输入框，并弹出键盘。
+-(void)focusScriptEditor
+{
+    if (![NSThread isMainThread]) {
+        __weak FloatMenu* ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [ws focusScriptEditor]; });
+        return;
+    }
+    if (!self.jscontext) return;
+    @try {
+        [self evalJS:@"(function(){var e=document.getElementById('code');"
+         "if(e&&e.focus){e.focus();try{e.setSelectionRange(e.value.length,e.value.length);}catch(_){}}})();"];
+    } @catch (NSException* e) { NSLog(@"focus editor failed: %@", e); }
 }
 
 -(void)alert:(NSString*)message
@@ -260,9 +303,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     
     self.jscontext[@"h5gg_internel_version"] = @H5GG_VERSION;
     
-    for (id key in self.actions) {
-        NSLog(@"actions[%@]=%@", key, self.actions[key]);
-        self.jscontext[key] = self.actions[key];
+    NSDictionary* snapshot = nil;
+    @synchronized (self.actions) { snapshot = [self.actions copy]; }
+    for (id key in snapshot) {
+        id val = snapshot[key];
+        @try { self.jscontext[key] = [val isKindOfClass:[NSNull class]] ? nil : val; }
+        @catch (NSException* e) { NSLog(@"injectJS action %@ failed: %@", key, e); }
     }
     
     // [修复] 旧版把 h5gg_alert/confirm/prompt 绑定到 UIWebView 的"系统原生 alert"，
@@ -374,10 +420,21 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         return;
     }
     
+    // [v14 崩溃修复] 页面加载完再取一次 JSContext（private KVC），
+    // 若 hook 未命中也能兜底注入 h5gg，避免"JS模块异常"弹窗 + 脚本页空白。
+    @try {
+        JSContext* kvcCtx = [webView valueForKeyPath:@"documentView.webView.mainFrame.javaScriptContext"];
+        if ([kvcCtx isKindOfClass:[JSContext class]] && kvcCtx != self.jscontext) {
+            self.jscontext = kvcCtx;
+            [self injectJS];
+            [self injectThemeCSS];
+        }
+    } @catch (NSException* e) { NSLog(@"KVC ctx failed: %@", e); }
+
     //只能在webViewDidFinishLoad中检查
-    NSLog(@"FastClick=%@", self.jscontext[@"FastClick"]);
-    
-    if(![self.jscontext[@"FastClick"] isUndefined]) {
+    JSValue* fc = nil;
+    @try { fc = self.jscontext[@"FastClick"]; } @catch (NSException* e) { fc = nil; }
+    if (fc && ![fc isUndefined]) {
         [self alert:Localized(@"发现FastClick模块!\n\n请将其从html中移除, 否则界面可能卡死!")];
     }
 }
@@ -433,7 +490,11 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
        "hr{border:0;border-top:1px solid rgba(255,255,255,.10)!important;margin:6px 0!important;}"
        "::-webkit-scrollbar{width:4px;height:4px;}"
        "::-webkit-scrollbar-thumb{background:rgba(255,255,255,.20);border-radius:2px;}"
-       "*{-webkit-user-select:none;-webkit-touch-callout:none;}"
+       // [v14 输入修复] 旧版本 "*{-webkit-user-select:none;-webkit-touch-callout:none;}"
+       // 会连 input/textarea 一起禁掉，聚焦/光标/长按全失效 —— 这就是"脚本页输入框无法输入"的根因。
+       // 改为只对非输入元素禁用，输入框显式恢复。
+       "*{ -webkit-user-select:none; -webkit-touch-callout:none; }"
+       "input,textarea,[contenteditable]{ -webkit-user-select:text!important; -webkit-touch-callout:default!important; }"
        "';"
      "document.documentElement.appendChild(s);})();";
     @try { [self evalJS:css]; } @catch (NSException* e) { }

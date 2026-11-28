@@ -393,7 +393,7 @@ static UIButton* H5GGBtn(NSString* title, UIColor* bg, CGFloat h)
 {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
     [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [H5GGTheme font:11.5 bold:YES];
+    b.titleLabel.font = [H5GGTheme font:10.5 bold:YES];   // [v14] 紧凑
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.62;
     b.titleLabel.numberOfLines = 1;
@@ -447,7 +447,7 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
     f.borderStyle = UITextBorderStyleNone;
     f.backgroundColor = [H5GGTheme card2];
     f.textColor = [H5GGTheme text];
-    f.font = [H5GGTheme mono:11.5 bold:NO];
+    f.font = [H5GGTheme mono:10.5 bold:NO];   // [v14] 紧凑
     f.layer.cornerRadius = MIN(8.0, h * 0.30);
     f.layer.masksToBounds = YES;
     f.layer.borderWidth = 0.5;
@@ -492,7 +492,7 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
 {
     H5GGChip* c = [H5GGChip buttonWithType:UIButtonTypeCustom];
     [c setTitle:title forState:UIControlStateNormal];
-    c.titleLabel.font = [H5GGTheme font:MIN(11.0, h * 0.42) bold:YES];
+    c.titleLabel.font = [H5GGTheme font:MIN(10.0, h * 0.42) bold:YES];   // [v14] 紧凑
     c.titleLabel.adjustsFontSizeToFitWidth = YES;
     c.titleLabel.minimumScaleFactor = 0.62;
     c.layer.cornerRadius = MIN(8.0, h * 0.30);

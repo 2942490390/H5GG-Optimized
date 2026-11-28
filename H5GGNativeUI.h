@@ -19,6 +19,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
+#include "H5GGEventCatalog.h"   // [v14] 光遇事件目录（lua事件详细.md）
 
 extern h5ggEngine* h5gg;
 extern UIWindow* floatWindow;
@@ -424,7 +425,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
     self.resultTable.dataSource = self; self.resultTable.delegate = self;
     self.resultTable.backgroundColor = [UIColor clearColor];
     self.resultTable.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.resultTable.rowHeight = 44;
+    self.resultTable.rowHeight = 36;   // [v14] 紧凑
     self.resultTable.tag = 30;
     self.resultTable.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.resultTable.showsVerticalScrollIndicator = NO;
@@ -447,7 +448,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
     self.procTable.dataSource = self; self.procTable.delegate = self;
     self.procTable.backgroundColor = [H5GGTheme card2];
     self.procTable.layer.cornerRadius = 10;
-    self.procTable.rowHeight = 34;
+    self.procTable.rowHeight = 30;
     self.procTable.hidden = YES;
     self.procTable.tag = 50;
     [self.view addSubview:self.procTable];
@@ -711,9 +712,9 @@ static dispatch_queue_t H5GGSearchQueue(void)
         UITableViewCell* cell = [tv dequeueReusableCellWithIdentifier:pidc];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:pidc];
-            cell.textLabel.font = [H5GGTheme font:12 bold:YES];
+            cell.textLabel.font = [H5GGTheme font:11 bold:YES];
             cell.textLabel.textColor = [H5GGTheme text];
-            cell.detailTextLabel.font = [H5GGTheme font:9 bold:NO];
+            cell.detailTextLabel.font = [H5GGTheme font:8.5 bold:NO];
             cell.detailTextLabel.textColor = [H5GGTheme text2];
             cell.backgroundColor = [H5GGTheme card2];
         }
@@ -1056,10 +1057,23 @@ static dispatch_queue_t H5GGSearchQueue(void)
             msg = ok ? @"执行成功" : [NSString stringWithFormat:@"执行失败: %@", r];
             break;
         }
-        case 7:
-            self.codeView.text = @"local e = game:eventBarn():AddEventByMetaName(\"AvatarChargeEnergy\")\ne:addAmount(1.0); e:duration(1.0); e:chargeBreath(true); e:Start(0)";
-            ok = YES; msg = @"已载入事件模板";
+        case 7: {
+            // [v14] 事件模板：从 lua事件详细.md (1337 事件) 抽取的常用事件里选择，生成可编辑模板
+            __weak H5GGBridgeVC* ws = self;
+            NSMutableArray* items = [NSMutableArray array];
+            for (H5GGEventEntry* entry in H5GGCommonEvents()) {
+                H5GGEventEntry* captured = entry;
+                NSString* sub = [NSString stringWithFormat:@"%lu 个参数", (unsigned long)entry.params.count];
+                [items addObject:[H5GGActionItem title:entry.name subtitle:sub icon:@"bolt.fill" handler:^{
+                    H5GGBridgeVC* ss = ws; if (!ss) return;
+                    ss.codeView.text = H5GGEventTemplate(captured);
+                    [ss log:[NSString stringWithFormat:@"已载入事件模板: %@", captured.name]];
+                }]];
+            }
+            [H5GGActionSheet showTitle:@"选择光遇事件模板" items:items];
+            ok = YES; msg = [NSString stringWithFormat:@"共 %lu 个常用事件", (unsigned long)items.count];
             break;
+        }
     }
     [self log:[NSString stringWithFormat:@"%@ %@", ok ? @"✓" : @"✗", msg]];
     [H5GGNativeToast show:msg];

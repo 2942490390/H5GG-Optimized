@@ -1,4 +1,4 @@
-# H5GG (Studio UI v13 · Optimized · gglua · Host Lua Bridge)
+# H5GG (Studio UI v14 · Optimized · gglua · Host Lua Bridge)
 
 **Discuss in [Discord](https://discord.gg/FAs4MH7HMc) or [iosgods.com](https://iosgods.com/forum/595-h5gg-igamegod/)**
 
@@ -8,22 +8,34 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `13.0.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `14.0.0-studio`
 
 ## Download
 
-Latest: **[v13.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v13.0.0-studio)**
+Latest: **[v14.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v14.0.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb) | ~829 KB | jailbreak — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/H5GG.dylib) | 4.2 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`TrollStore_H5GG_13.0.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/TrollStore_H5GG_13.0.0.tipa) | 2.1 MB | **TrollStore / 巨魔** — rebuilt from this dylib, not the upstream 7.9 app |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/H5GG-Optimized-source.zip) | ~30 MB | complete source tree |
+| [`com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v14.0.0-studio/com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb) | ~841 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v14.0.0-studio/H5GG.dylib) | 4.2 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_14.0.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v14.0.0-studio/TrollStore_H5GG_14.0.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v14.0.0-studio/H5GG-Optimized-source.zip) | ~35 MB | complete source tree |
 
-MD5 / SHA-256 in `CHECKSUMS-13.0.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)**
+MD5 / SHA-256 in `CHECKSUMS-14.0.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-14.0.md](FIXES-14.0.md)**
 
-## What's new in v13
+## What's new in v14
+
+| # | Change | Detail |
+|---|---|---|
+| 1 | **Nearby search cross-type chaining fixed** | `ScanMatches` subtracted the target region base (remote address space) from a local `RegionAccessor` pointer → garbage slides → the 1st nearby produced wrong addresses, so the 2nd nearby searched around garbage and found nothing. Now slides are region-relative (`posBuffer + (p - buffer)`). i32 → F32 → I64 chains work. |
+| 2 | **Script editor input restored** | The injected CSS disabled `-webkit-user-select` / `-webkit-touch-callout` globally (including `textarea`), and all long-press gestures were disabled — no focus, no caret. Inputs now opt back in, internal long-press restored, plus a native `focusScriptEditor` hook. |
+| 3 | **Crash hardening** | `setAction` / `injectJS` now marshal JSContext writes to the main thread with `@synchronized` + `@try`; `webViewDidFinishLoad` gained a KVC context fallback and exception guards. |
+| 4 | **Memory viewer type selection** | Default is I32 only; any type (including I32) can be deselected; removing the primary auto-promotes another and updates step. No forced I32 column. |
+| 5 | **Compact UI** | Smaller fonts (11.5→10.5), chips, cells and row heights (44→36 / 54→42). Dark/light contrast still WCAG-computed. |
+| 6 | **Sky event templates** | `H5GGEventCatalog.h` holds 25 common events from `lua事件详细.md` (1337 total) with parameter defaults; the bridge page's 事件模板 button now opens a picker that generates editable Lua. |
+| 7 | **UIWebView→WKWebView analysis** | Cloned and analysed `KanapoXY/h5gg-ios27`: weak message proxy, `prompt()` sync bridge on a serial engine queue, `loadFileURL` scoping, touch-action fix. Its thread/input fixes were absorbed while keeping the stable JSContext-direct-inject architecture. |
+
+## What's new in v13## What's new in v13
 
 | # | Change | Detail |
 |---|---|---|
@@ -221,12 +233,12 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 
   There is also [a special version for TrollStore](/appstand/packages/).
 
-> **v13 note** — the `.tipa` that used to sit in `appstand/packages/` was the upstream 7.9 app,
+> **v14 note** — the `.tipa` that used to sit in `appstand/packages/` was the upstream 7.9 app,
 > so installing it rolled everything back. Build a correct one from the current source:
 >
 > ```bash
 > ./build_ios.sh          # build/H5GG.dylib
-> ./build_trollstore.sh   # build/TrollStore_H5GG_13.0.0.tipa (re-signs app + swaps dylib)
+> ./build_trollstore.sh   # build/TrollStore_H5GG_14.0.0.tipa (re-signs app + swaps dylib)
 > ```
 
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
@@ -264,7 +276,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -272,13 +284,13 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 
 | File | Description |
 |---|---|
-| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.1 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb` | tweak package (~829 KB), installs to `/usr/lib/H5GG.dylib` |
-| `build/TrollStore_H5GG_13.0.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
-| `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~29 MB |
-| `CHECKSUMS-13.0.0.txt` | MD5 / SHA-256 of all three packages |
+| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.2 MB — contains all APIs + Studio UI |
+| `build/com.test.h5gg.optimized_14.0.0-studio_iphoneos-arm.deb` | tweak package (~841 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_14.0.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
+| `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~41 MB |
+| `CHECKSUMS-14.0.0.txt` | MD5 / SHA-256 of all four packages |
 | `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
-| `FIXES-12.0.md` | v12 root-cause write-up for every reported bug |
+| `FIXES-14.0.md` | v14 root-cause write-up for every reported bug |
 
 ---
 

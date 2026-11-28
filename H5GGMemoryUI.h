@@ -131,21 +131,21 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
         _check.layer.cornerRadius = 6;
         _check.layer.borderWidth = 1.0;
         _check.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-        _check.titleLabel.font = [H5GGTheme font:11 bold:YES];
+        _check.titleLabel.font = [H5GGTheme font:10 bold:YES];
         [_check setTitle:@"✓" forState:UIControlStateNormal];
         [_check setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         [_check addTarget:self action:@selector(checkTap) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_check];
 
-        _title = H5GGMonoLbl(@"", 11.5, YES, [H5GGTheme text]);
+        _title = H5GGMonoLbl(@"", 10.5, YES, [H5GGTheme text]);
         _title.lineBreakMode = NSLineBreakByTruncatingMiddle;
         [self.contentView addSubview:_title];
 
-        _sub = H5GGLbl(@"", 9, NO, [H5GGTheme text2]);
+        _sub = H5GGLbl(@"", 8.5, NO, [H5GGTheme text2]);
         _sub.lineBreakMode = NSLineBreakByTruncatingTail;
         [self.contentView addSubview:_sub];
 
-        _value = H5GGMonoLbl(@"", 11.5, YES, [H5GGTheme accent2]);
+        _value = H5GGMonoLbl(@"", 10.5, YES, [H5GGTheme accent2]);
         _value.textAlignment = NSTextAlignmentRight;
         _value.adjustsFontSizeToFitWidth = YES;
         _value.minimumScaleFactor = 0.6;
@@ -184,7 +184,7 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
     } else {
         [self.star setTitle:(s ? @"★" : @"☆") forState:UIControlStateNormal];
         [self.star setTitleColor:(s ? [H5GGTheme warn] : [H5GGTheme text2]) forState:UIControlStateNormal];
-        self.star.titleLabel.font = [H5GGTheme font:15 bold:NO];
+        self.star.titleLabel.font = [H5GGTheme font:13 bold:NO];
     }
     self.star.tintColor = s ? [H5GGTheme warn] : [[H5GGTheme text2] colorWithAlphaComponent:0.7];
 }
@@ -218,13 +218,13 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
     CGFloat valueW = MIN(112, w * 0.34);
     if (self.twoLineSub) {
         // 内存页布局：第一行 地址 + 主类型数值；第二行整宽显示多类型读数
-        self.title.frame = CGRectMake(x, 3, w - x - starW - valueW - 10, 15);
-        self.value.frame = CGRectMake(w - starW - valueW - 4, 3, valueW, 15);
-        self.sub.frame = CGRectMake(x, 19, w - x - starW - 4, 24);
+        self.title.frame = CGRectMake(x, 2, w - x - starW - valueW - 10, 13);
+        self.value.frame = CGRectMake(w - starW - valueW - 4, 2, valueW, 13);
+        self.sub.frame = CGRectMake(x, 15, w - x - starW - 4, 22);
     } else {
-        self.value.frame = CGRectMake(w - starW - valueW - 6, 5, valueW, 16);
-        self.title.frame = CGRectMake(x, 4, w - x - starW - valueW - 12, 16);
-        self.sub.frame = CGRectMake(x, 21, w - x - starW - 10, 13);
+        self.value.frame = CGRectMake(w - starW - valueW - 6, 4, valueW, 14);
+        self.title.frame = CGRectMake(x, 3, w - x - starW - valueW - 12, 14);
+        self.sub.frame = CGRectMake(x, 18, w - x - starW - 10, 12);
     }
 }
 
@@ -339,8 +339,9 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.base = 0;
     self.typeChips = [NSMutableArray array];
     self.stepChips = [NSMutableArray array];
-    // [v12] 默认就同时显示 I32 + F32：这是"同一地址不同类型"最常用的组合
-    self.selectedTypes = [NSMutableArray arrayWithObjects:@"I32", @"F32", nil];
+    // [v14] 默认只显示 I32。用户点选其它类型时叠加显示，取消 I32 后不再强制保留，
+    // 彻底去掉"选了别的类型还必须看 I32"的行为。
+    self.selectedTypes = [NSMutableArray arrayWithObject:@"I32"];
     self.valuesByType = @{};
 
     self.addrField = H5GGFld(@"跳转到地址，如 0x1023BFFC", 30);
@@ -399,7 +400,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.table.delegate = self;
     self.table.backgroundColor = [UIColor clearColor];
     self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.table.rowHeight = 54;                 // [v12] 两行副标题（多类型读数）
+    self.table.rowHeight = 42;                 // [v14] 紧凑：多类型读数两行
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.table.showsVerticalScrollIndicator = NO;
     [self.view addSubview:self.table];
@@ -469,19 +470,31 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
         [H5GGNativeToast show:@"HEX 请用右上角「Hex」按钮查看"];
         return;
     }
-    if ([t isEqualToString:self.type]) {
-        [H5GGNativeToast show:[NSString stringWithFormat:@"%@ 已是主类型（长按其他类型可切换）", H5GGTypeDisplay(t)]];
-        return;
-    }
     if ([self.selectedTypes containsObject:t]) {
+        // [v14] 主类型也可取消：只要还剩至少一种类型即可。
         if (self.selectedTypes.count <= 1) { [H5GGNativeToast show:@"至少保留一种类型"]; return; }
         [self.selectedTypes removeObject:t];
+        // 取消的是主类型 -> 把剩下的第一种提升为主类型（步进随之更新）
+        if ([t isEqualToString:self.type]) {
+            NSString* nxt = self.selectedTypes.firstObject;
+            self.type = nxt ?: @"I32";
+            [self applyStepForType:self.type];
+        }
     } else {
         if (self.selectedTypes.count >= 4) { [H5GGNativeToast show:@"最多同时显示 4 种类型"]; return; }
         [self.selectedTypes addObject:t];
     }
     [self syncChips];
     [self refresh];
+}
+
+// [v14] 按类型选择对齐步进：整数按字节宽，浮点按 4/8
+- (void)applyStepForType:(NSString*)t
+{
+    if ([t hasPrefix:@"I8"] || [t hasPrefix:@"U8"]) self.step = 1;
+    else if ([t hasPrefix:@"I16"] || [t hasPrefix:@"U16"]) self.step = 2;
+    else if ([t hasPrefix:@"I64"] || [t hasPrefix:@"U64"] || [t hasPrefix:@"F64"]) self.step = 8;
+    else self.step = 4;
 }
 
 // 长按 = 设为主类型（步进/对齐按它计算）
@@ -497,11 +510,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     [self.selectedTypes removeObject:t];
     [self.selectedTypes insertObject:t atIndex:0];
     self.type = t;
-    // 步进跟着类型宽度走：i8→1 / i16→2 / i32,f32→4 / i64,f64→8
-    if ([t hasPrefix:@"I8"] || [t hasPrefix:@"U8"]) self.step = 1;
-    else if ([t hasPrefix:@"I16"] || [t hasPrefix:@"U16"]) self.step = 2;
-    else if ([t hasPrefix:@"I64"] || [t hasPrefix:@"U64"] || [t hasPrefix:@"F64"]) self.step = 8;
-    else self.step = 4;
+    [self applyStepForType:t];
     [self syncChips];
     [self refresh];
     [H5GGNativeToast show:[NSString stringWithFormat:@"主类型 → %@，步进 %d", H5GGTypeDisplay(t), self.step]];
@@ -553,7 +562,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     BOOL isBase = (delta == 0);
 
     NSString* primary = (ip.row < (NSInteger)self.primaryValues.count) ? self.primaryValues[ip.row] : @"";
-    cell.value.font = [H5GGTheme mono:([self.type isEqualToString:@"STR"] ? 10.0 : 11.5) bold:YES];
+    cell.value.font = [H5GGTheme mono:([self.type isEqualToString:@"STR"] ? 9.5 : 10.5) bold:YES];
     cell.value.text = primary.length ? primary : @"--";
     cell.title.text = [NSString stringWithFormat:@"%@%@", H5GGShortAddr(addr),
                        isBase ? @"  ◀ 基准" : @""];
@@ -645,8 +654,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     for (NSString* t in self.selectedTypes) {
         vals[t] = [h5gg readRows:addrs type:t] ?: @[];
     }
-    // 主类型一定是已选类型；防御性补一次
-    if (!vals[self.type]) vals[self.type] = [h5gg readRows:addrs type:self.type] ?: @[];
+    // [v14] 只读用户勾选的类型，不再偷偷补回主类型 I32。
     self.valuesByType = vals;
     self.primaryValues = vals[self.type] ?: @[];
 }
@@ -850,7 +858,7 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
     self.table.delegate = self;
     self.table.backgroundColor = [UIColor clearColor];
     self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.table.rowHeight = 46;
+    self.table.rowHeight = 38;
     self.table.showsVerticalScrollIndicator = NO;
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:self.table];
@@ -1057,7 +1065,7 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
         self.table.delegate = self;
         self.table.backgroundColor = [UIColor clearColor];
         self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
-        self.table.rowHeight = 54;
+        self.table.rowHeight = 42;
         self.table.showsVerticalScrollIndicator = NO;
         self.table.tag = 503;
         [card addSubview:self.table];
