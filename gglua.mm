@@ -244,6 +244,7 @@ static void GGFillBound(void* buf, int jjType, bool upper)
 static int gg_searchNumber(lua_State* L);
 static int gg_searchAddress(lua_State* L);
 static int gg_searchFuzzy(lua_State* L);
+static int gg_version(lua_State* L);   // [v11] 修复 gg.version() 为 nil 的报错
 static int gg_startFuzzy(lua_State* L);
 static int gg_refineAddress(lua_State* L);
 static int gg_getResults(lua_State* L);
@@ -504,7 +505,11 @@ static NSString* GGJSEscape(NSString* s)
     GG_CONST("REGION_ALL", 0x7fffffff);
 
     lua_pushinteger(L, 7900);  lua_setfield(L, -2, "BUILD");
-    lua_pushstring(L, "7.9.0-gglua"); lua_setfield(L, -2, "VERSION");
+    lua_pushstring(L, "10.0.0-studio"); lua_setfield(L, -2, "VERSION");
+    // [v11] gg.VERSION 是字符串常量，脚本里常见的 gg.version() 会因为取到 nil 而报
+    // "attempt to call a nil value (field 'version')"；补一个同名函数兼容两种写法。
+    GG_REG("version", gg_version);
+    GG_REG("getVersion", gg_version);
     lua_pushinteger(L, 79000); lua_setfield(L, -2, "VERSION_INT");
     lua_pushstring(L, [NSBundle.mainBundle.bundleIdentifier UTF8String] ?: "com.test.h5gg");
     lua_setfield(L, -2, "PACKAGE");
@@ -809,6 +814,12 @@ static int gg_startFuzzy(lua_State* L)
 static int gg_refineAddress(lua_State* L)
 {
     return gg_searchNumber(L);
+}
+
+static int gg_version(lua_State* L)
+{
+    lua_pushstring(L, "10.0.0-studio");
+    return 1;
 }
 
 static int gg_getResultCount(lua_State* L)

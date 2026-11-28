@@ -304,8 +304,23 @@ void showFloatWindow(bool show);
 @property (nonatomic, strong) UIView* resultsBox;
 @property (nonatomic, strong) NSArray* toolButtons;
 @property (nonatomic, assign) BOOL showFav;
+@property (nonatomic, assign) BOOL busy;          // [v11] 搜索进行中：禁用入口，防止连点并发
 - (void)segmentChanged;
+- (void)runSearchTask:(NSString*)hint block:(void (^)(void))block;
 @end
+
+// [v11] 搜索串行队列：全内存扫描从主线程移到这里，
+// 否则 iOS watchdog 会因为主线程长时间无响应直接杀掉进程（表现为"搜索卡死/闪退"）。
+static dispatch_queue_t H5GGSearchQueue(void)
+{
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.h5gg.search", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(q, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    });
+    return q;
+}
 
 @implementation H5GGSearchVC
 
@@ -473,6 +488,37 @@ void showFloatWindow(bool show);
     [self.view setNeedsLayout];
 }
 
+- (void)setSearching:(BOOL)searching {
+    self.busy = searching;
+    for (NSInteger i = 10; i <= 15; i++) {
+        UIView* v = [self.scroll viewWithTag:i];
+        if (!v) continue;
+        v.userInteractionEnabled = !searching;
+        v.alpha = searching ? 0.45 : 1.0;
+    }
+    for (UIView* v in self.toolButtons) {
+        v.userInteractionEnabled = !searching;
+        v.alpha = searching ? 0.45 : 1.0;
+    }
+}
+
+// 统一的后台搜索入口：主线程只负责发指令与刷新，扫描本身在串行队列里跑。
+- (void)runSearchTask:(NSString*)hint block:(void (^)(void))block {
+    if (self.busy) { [H5GGNativeToast show:@"正在搜索，请稍候…"]; return; }
+    [self setSearching:YES];
+    [H5GGNativeToast show:hint];
+    __weak H5GGSearchVC* weakSelf = self;
+    dispatch_async(H5GGSearchQueue(), ^{
+        @autoreleasepool { if (block) block(); }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            H5GGSearchVC* ss = weakSelf;
+            if (!ss) return;
+            [ss setSearching:NO];
+            [ss refresh];
+        });
+    });
+}
+
 - (void)action:(UIButton*)b {
     if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
     NSInteger idx = b.tag - 10;
@@ -480,9 +526,17 @@ void showFloatWindow(bool show);
         case 0: {
             NSString* v = self.valueField.text ?: @"";
             if (!v.length) { [H5GGNativeToast show:@"请输入数值或字符串"]; return; }
-            [h5gg clearResults];
+            NSString* type = self.currentType;
             [self.selected removeAllObjects];
-            [self performSearchWithValue:v];
+            __weak H5GGSearchVC* ws = self;
+            [self runSearchTask:[NSString stringWithFormat:@"搜索 %@ …", v] block:^{
+                H5GGSearchVC* ss = ws; if (!ss) return;
+                [h5gg clearResults];
+                if ([type isEqualToString:@"STR"])
+                    [h5gg searchString:v param2:@"UTF8" param3:NO param4:@"" param5:@""];
+                else
+                    [h5gg searchNumber:v param2:type param3:@"" param4:@""];
+            }];
             break;
         }
         case 1: {
@@ -492,40 +546,55 @@ void showFloatWindow(bool show);
             BOOL lastStr = [h5gg.lastSearchType isEqualToString:@"STR"];
             BOOL curStr = [self.currentType isEqualToString:@"STR"];
             if (lastStr != curStr) { [H5GGNativeToast show:@"与上次搜索类型不同，请用「搜索」重新开始"]; return; }
-            [self performSearchWithValue:v];
+            NSString* type = self.currentType;
+            __weak H5GGSearchVC* ws = self;
+            [self runSearchTask:[NSString stringWithFormat:@"改善 %@ …", v] block:^{
+                H5GGSearchVC* ss = ws; if (!ss) return;
+                if ([type isEqualToString:@"STR"])
+                    [h5gg searchString:v param2:@"UTF8" param3:NO param4:@"" param5:@""];
+                else
+                    [h5gg searchNumber:v param2:type param3:@"" param4:@""];
+            }];
             break;
         }
         case 2: {
             if ([h5gg getResultsCount] == 0) { [H5GGNativeToast show:@"请先搜索出结果"]; return; }
-            __weak H5GGSearchVC* ws = self;
-            [H5GGAlert prompt:@"邻近范围（十六进制 0x2~0x1000）" title:@"邻近搜索"
-                  defaultText:@"0x100" completion:^(NSString* t) {
-                if (!t.length) return;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    H5GGSearchVC* ss = ws; if (!ss) return;
-                    [h5gg searchNearby:(ss.valueField.text ?: @"") param2:ss.currentType param3:t];
-                    [ss refresh];
-                });
-            }];
+            [self showNearbySheet];
             break;
         }
         case 3: {
             if ([self.currentType isEqualToString:@"STR"]) { [H5GGNativeToast show:@"联合搜索暂不支持字符串"]; return; }
+            NSString* type = self.currentType;
             __weak H5GGSearchVC* ws = self;
-            [H5GGAlert prompt:@"多个数值用分号分隔（连续存放）" title:[NSString stringWithFormat:@"联合搜索 (%@)", self.currentType]
-                  defaultText:@"100;200;300" completion:^(NSString* t) {
+            [H5GGAlert prompt:@"多个数值用分号分隔（连续存放）"
+                         title:[NSString stringWithFormat:@"联合搜索 (%@)", type]
+                  defaultText:@"100;200;300"
+                   completion:^(NSString* t) {
                 if (!t.length) return;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    H5GGSearchVC* ss = ws; if (!ss) return;
-                    if (h5gg) [h5gg searchGroup:t param2:ss.currentType param3:@"" param4:@""];
-                    [ss refresh];
-                });
+                H5GGSearchVC* ss = ws; if (!ss) return;
+                [ss runSearchTask:@"联合搜索…" block:^{
+                    if (h5gg) [h5gg searchGroup:t param2:type param3:@"" param4:@""];
+                }];
             }];
             break;
         }
         case 4: [h5gg clearResults]; [self.selected removeAllObjects]; [self refresh]; break;
         case 5: [self writeValue]; break;
     }
+}
+
+// [v11] 邻近搜索：数值 / 类型 / 范围 三段式，不再隐式沿用主输入框
+- (void)showNearbySheet {
+    __weak H5GGSearchVC* ws = self;
+    [H5GGNearbySheet showWithValue:self.valueField.text ?: @""
+                              type:self.currentType
+                             range:@"0x100"
+                        completion:^(NSString* value, NSString* type, NSString* range) {
+        H5GGSearchVC* ss = ws; if (!ss) return;
+        [ss runSearchTask:[NSString stringWithFormat:@"邻近 %@ (%@)…", value, type] block:^{
+            if (h5gg) [h5gg searchNearby:value param2:type param3:range];
+        }];
+    }];
 }
 
 - (void)performSearchWithValue:(NSString*)v {
@@ -800,15 +869,34 @@ void showFloatWindow(bool show);
 @property (nonatomic, strong) UITextField* stateField;
 @property (nonatomic, strong) UILabel* statusLabel;
 @property (nonatomic, strong) NSArray* actionButtons;
+@property (nonatomic, strong) NSMutableArray* verChips;   // [v11] Lua 版本选择
+@property (nonatomic, copy) NSString* luaVer;
 @end
 
 @implementation H5GGBridgeVC
 
 - (void)buildContent {
     self.statusLabel = H5GGLbl(@"状态: 未初始化", 9.5, NO, [H5GGTheme text2]);
-    self.statusLabel.numberOfLines = 2;
+    self.statusLabel.numberOfLines = 3;   // [v11] 进度/状态/错误 三条
     self.statusLabel.tag = 1;
     [self.scroll addSubview:self.statusLabel];
+
+    // [v11] Lua 版本选择：光遇用 5.2；5.1 没有 pcallk，调用约定不同，必须让用户能指定
+    self.luaVer = @"5.2";
+    self.verChips = [NSMutableArray array];
+    NSArray* vers = @[@"自动", @"5.1", @"5.2", @"5.3"];
+    CGFloat vx = 0;
+    for (NSInteger i = 0; i < (NSInteger)vers.count; i++) {
+        H5GGChip* c = H5GGMakeChip(vers[i], 22);
+        c.titleLabel.font = [H5GGTheme font:10 bold:YES];
+        c.tag = 400 + i;
+        c.frame = CGRectMake(vx, 0, 44, 22);
+        c.on = [vers[i] isEqualToString:self.luaVer];
+        [c addTarget:self action:@selector(verTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.scroll addSubview:c];
+        [self.verChips addObject:c];
+        vx += 48;
+    }
 
     NSArray* specs = @[@"初始化",@"解析符号",@"扫描状态",@"设置State",@"验证",@"安装Helper",@"执行",@"事件模板"];
     NSMutableArray* bs = [NSMutableArray array];
@@ -848,7 +936,18 @@ void showFloatWindow(bool show);
     self.codeView.tag = 40;
     [self.scroll addSubview:self.codeView];
 
-    [self log:@"等待操作：先「初始化」，再「解析符号」→「扫描状态」→「设置State」→「验证」"];
+    [self log:@"步骤：选 Lua 版本 → 初始化 → 扫描状态 → 设置State → 验证 → 执行"];
+}
+
+- (void)verTapped:(H5GGChip*)c {
+    NSArray* vers = @[@"自动", @"5.1", @"5.2", @"5.3"];
+    NSInteger i = c.tag - 400;
+    if (i < 0 || i >= (NSInteger)vers.count) return;
+    self.luaVer = vers[i];
+    for (NSUInteger k = 0; k < self.verChips.count; k++)
+        [(H5GGChip*)self.verChips[k] setOn:(k == (NSUInteger)i)];
+    if (h5gg) [h5gg luaBridgeSetVersion:self.luaVer];
+    [self log:[NSString stringWithFormat:@"Lua 版本 → %@", self.luaVer]];
 }
 
 - (void)log:(NSString*)line
@@ -871,13 +970,29 @@ void showFloatWindow(bool show);
     switch (i) {
         case 0:
             if (!h5gg.targetpid) { msg = @"请先到「搜索」页选择目标进程"; break; }
-            ok = [h5gg luaBridgeInit:@"sky"];
-            msg = ok ? @"配置已加载 (sky)" : @"初始化失败：内置配置不匹配，可尝试「解析符号」";
+            [h5gg luaBridgeSetVersion:self.luaVer];
+            ok = [h5gg luaBridgeInit:@"auto"];
+            if (ok) {
+                NSDictionary* st = [h5gg luaBridgeStatus];
+                NSInteger n = [st[@"resolved"] integerValue];
+                msg = [NSString stringWithFormat:@"已解析 %ld/12 个函数（来源 %@）", (long)n, st[@"symbolSource"] ?: @"?"];
+            } else {
+                msg = @"初始化失败：该游戏 Lua 符号被 strip，请切换版本或填入偏移后「解析符号」";
+            }
             break;
         case 1: {
-            int n = [h5gg luaBridgeDlsym];
-            ok = n > 0;
-            msg = [NSString stringWithFormat:@"解析到 %d 个 Lua 函数", n];
+            // 先查 Mach-O 符号表（未 strip 时一次拿全），再用 dlsym 兜底
+            int n1 = [h5gg luaBridgeSymtab];
+            int n2 = [h5gg luaBridgeDlsym];
+            int total = n1 + n2;
+            ok = total > 0;
+            NSDictionary* st = [h5gg luaBridgeStatus];
+            if (ok) {
+                msg = [NSString stringWithFormat:@"解析到 %d 个函数（符号表 %d / dlsym %d，来源 %@）",
+                       total, n1, n2, st[@"symbolSource"] ?: @"?"];
+            } else {
+                msg = @"未找到任何 lua_* 符号：该二进制已 strip，需按版本填自定义偏移";
+            }
             break;
         }
         case 2: {
@@ -926,9 +1041,18 @@ void showFloatWindow(bool show);
     if (!h5gg) return;
     NSDictionary* st = [h5gg luaBridgeStatus];
     if (!st.count) { self.statusLabel.text = @"状态: 未初始化"; return; }
-    NSMutableArray* parts = [NSMutableArray array];
-    for (NSString* k in st) [parts addObject:[NSString stringWithFormat:@"%@=%@", k, st[k]]];
-    self.statusLabel.text = [NSString stringWithFormat:@"状态: %@", [parts componentsJoinedByString:@"  "]];
+    // [v11] 原来把所有键拼成一行，屏幕上几乎无法阅读；改为三条要点
+    NSString* err = [st[@"error"] description] ?: @"";
+    NSString* line1 = [NSString stringWithFormat:@"函数 %@/%@ · 来源 %@ · Lua %@ · 候选 %@",
+                       st[@"resolved"] ?: @0, st[@"resolvedTotal"] ?: @12,
+                       st[@"symbolSource"] ?: @"none", st[@"luaVersion"] ?: @"auto",
+                       st[@"candidates"] ?: @0];
+    NSString* line2 = [NSString stringWithFormat:@"state %@ · pid %@ · helper %@",
+                       st[@"state"] ?: @"0x0", st[@"pid"] ?: @0,
+                       [st[@"helpersInstalled"] boolValue] ? @"已装" : @"未装"];
+    self.statusLabel.text = err.length
+        ? [NSString stringWithFormat:@"%@\n%@\n⚠ %@", line1, line2, err]
+        : [NSString stringWithFormat:@"%@\n%@", line1, line2];
 }
 
 - (void)layoutContent {
@@ -945,7 +1069,11 @@ void showFloatWindow(bool show);
     }
     y += 2 * (26 + gap) + 2;
 
-    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 28;
+    for (NSInteger i = 0; i < (NSInteger)self.verChips.count; i++)
+        [(UIView*)self.verChips[i] setFrame:CGRectMake(pad + i*48, y, 44, 22)];
+    y += 26;
+
+    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 34); y += 36;
     self.stateField.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 30;
 
     CGFloat usableH = h - H5GGTabReserve(self.view.bounds.size);

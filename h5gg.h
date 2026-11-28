@@ -94,6 +94,12 @@ JSExportAs(makeTweak, -(NSString*)makeTweak:(NSString*)icon with:(NSString*)html
 // 与内嵌的 gg.* 引擎（doLuaString 等）是两套独立的执行器。
 // ============================================================
 JSExportAs(luaBridgeInit, -(BOOL)luaBridgeInit:(NSString*)profile);
+JSExportAs(luaBridgeSetVersion, -(BOOL)luaBridgeSetVersion:(NSString*)ver);
+// [v11] 原版 HTML/JS/URL 运行能力（供脚本页与外部 HTML 调用）
+JSExportAs(openHTML, -(void)openHTML:(NSString*)html title:(NSString*)title);
+JSExportAs(openURL, -(void)openURL:(NSString*)url title:(NSString*)title);
+JSExportAs(openJS, -(void)openJS:(NSString*)code title:(NSString*)title);
+-(int)luaBridgeSymtab;
 JSExportAs(luaBridgeScan, -(int)luaBridgeScan:(int)maxStates);
 JSExportAs(luaBridgeSetState, -(BOOL)luaBridgeSetState:(NSString*)address);
 JSExportAs(luaBridgeExec, -(NSString*)luaBridgeExec:(NSString*)code);
@@ -1109,8 +1115,54 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
 -(BOOL)luaBridgeInit:(NSString*)profile
 {
     H5GGLuaBridge* b = [self hostLuaBridge];
-    if (profile.length == 0) profile = @"sky-7.9";
+    if (profile.length == 0) profile = @"auto";
+    if ([profile isEqualToString:@"auto"]) {
+        // [v11] 先走"纯符号"路径：dlsym + Mach-O 符号表（不依赖任何版本偏移），
+        // 失败再退回内置 sky-7.9 偏移 profile。
+        BOOL ok = [b useProfile:@"generic"];
+        if (!ok) ok = [b useProfile:@"sky-7.9"];
+        return ok;
+    }
     return [b useProfile:profile];
+}
+
+-(BOOL)luaBridgeSetVersion:(NSString*)ver
+{
+    H5GGLuaBridge* b = [self hostLuaBridge];
+    [b setLuaVersion:ver];
+    NSDictionary* st = [b status];
+    return [[st objectForKey:@"functionsReady"] boolValue];
+}
+
+// 用 NSClassFromString 解耦：h5gg.h 在 H5GGRunner.h 之前被 include，
+// 直接引用其 C 入口会因声明顺序失败。
+static id H5GGRunnerShared(void)
+{
+    Class c = NSClassFromString(@"H5GGRunner");
+    if (!c) return nil;
+    if (![c respondsToSelector:@selector(shared)]) return nil;
+    return [c performSelector:@selector(shared)];
+}
+
+-(void)openHTML:(NSString*)html title:(NSString*)title {
+    id r = H5GGRunnerShared();
+    if (r && [r respondsToSelector:@selector(runHTML:title:)])
+        [r performSelector:@selector(runHTML:title:) withObject:(html ?: @"") withObject:(title ?: @"HTML")];
+}
+-(void)openURL:(NSString*)url title:(NSString*)title {
+    id r = H5GGRunnerShared();
+    if (r && [r respondsToSelector:@selector(runURL:title:)])
+        [r performSelector:@selector(runURL:title:) withObject:(url ?: @"") withObject:(title ?: url ?: @"")];
+}
+-(void)openJS:(NSString*)code title:(NSString*)title {
+    id r = H5GGRunnerShared();
+    if (r && [r respondsToSelector:@selector(runJavaScript:title:)])
+        [r performSelector:@selector(runJavaScript:title:) withObject:(code ?: @"") withObject:(title ?: @"JS")];
+}
+
+-(int)luaBridgeSymtab
+{
+    return [[self hostLuaBridge] discoverFunctionsViaSymtab];
 }
 
 -(int)luaBridgeDlsym
@@ -1443,13 +1495,22 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
                         levelIdx--;
                     }
 
+                    // [v11] 结果格式改为「模块名 + 基址地址 + 偏移」三段式：
+                    //   UnityFramework  0x104ABC000  +0x1F2A4  →  0x104ABD0A0 +0x10  →  target
+                    // 模块名动态识别（取 image 短名），基址是静态指针所在地址，偏移是相对模块基址的值。
+                    NSString* modFull = [mod[@"name"] description] ?: @"?";
+                    NSString* modName = modFull.lastPathComponent ?: modFull;
+                    UInt64 modStart = [mod[@"start"] unsignedLongLongValue];
+                    UInt64 firstWhere = [hops[0][@"where"] unsignedLongLongValue];
+
                     NSMutableString* text = [NSMutableString string];
-                    for (NSInteger i = 0; i < (NSInteger)hops.count; i++) {
+                    [text appendFormat:@"+0x%llX", firstWhere - modStart];
+                    for (NSInteger i = 1; i < (NSInteger)hops.count; i++) {
                         UInt64 w = [hops[i][@"where"] unsignedLongLongValue];
                         long long off = [hops[i][@"offset"] longLongValue];
-                        [text appendFormat:@"[0x%llX%@ + 0x%llX] → ", w, @"", (unsigned long long)off];
+                        [text appendFormat:@"  →  0x%llX +0x%llX", w, (unsigned long long)off];
                     }
-                    [text appendFormat:@"0x%llX", target];
+                    [text appendFormat:@"  →  0x%llX", target];
 
                     [chains addObject:@{ @"depth": @(hops.count),
                                          @"text": text,

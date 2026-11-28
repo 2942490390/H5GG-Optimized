@@ -30,6 +30,17 @@
 // --- 函数解析配置 ---
 // 使用内置 profile（"sky-7.9" / "generic"），返回是否加载成功
 - (BOOL)useProfile:(NSString*)name;
+
+// [v11] 目标 Lua 版本：@"5.1" / @"5.2" / @"5.3" / @"auto"
+//  5.1 的 lua_pcall 只接受 4 个参数、没有 lua_pcallk；
+//  5.2/5.3 使用 lua_pcallk。版本选错会导致 pcall 调用约定不匹配。
+- (void)setLuaVersion:(NSString*)ver;
+- (NSString*)luaVersion;
+
+// [v11] 通过 Mach-O 符号表（LC_SYMTAB / nlist）解析 lua_* 函数。
+//  dlsym 只能拿到导出符号；很多游戏（含光遇）的 Lua 是静态链入且未导出，
+//  但只要二进制没被完全 strip，nlist 里仍有本地符号，这条路能直接拿到地址。
+- (int)discoverFunctionsViaSymtab;
 // 自定义偏移字典，键: gettop/settop/getglobal/tolstring/type/loadstring/pcallk/tonumber/
 //   pushnumber/pushstring/gettable/pop + imageIndex/baseOffset（均为相对 image header 的偏移）
 - (BOOL)setOffsets:(NSDictionary*)offsets;

@@ -1,4 +1,4 @@
-# H5GG (Studio UI v10 · Optimized · gglua · Host Lua Bridge)
+# H5GG (Studio UI v11 · Optimized · gglua · Host Lua Bridge)
 
 **Discuss in [Discord](https://discord.gg/FAs4MH7HMc) or [iosgods.com](https://iosgods.com/forum/595-h5gg-igamegod/)**
 
@@ -8,20 +8,37 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `10.0.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `11.0.0-studio`
 
 ## Download
 
-Latest: **[v10.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v10.0.0-studio)**
+Latest: **[v11.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v11.0.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v10.0.0-studio/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb) | 767 KB | full package — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v10.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v11.0.0-studio/com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb) | ~770 KB | full package — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v11.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
 
-MD5 `H5GG.dylib`: `96dd432611d79c452205e0aa9f888e71` · full source: [source zip](https://github.com/2942490390/H5GG-Optimized/archive/refs/tags/v10.0.0-studio.zip)
+MD5 (dylib) is listed in `CHECKSUMS-11.0.0.txt` · full source: [source zip](https://github.com/2942490390/H5GG-Optimized/archive/refs/tags/v11.0.0-studio.zip)
 
 ---
+
+## What's new in v11
+
+| # | Change | Detail |
+|---|---|---|
+| 1 | **Readability pass** | Root cause: the ultra-thin material had **no darkening layer**, so a bright game scene passed straight through and white text lost contrast. v11 adds a 0.44/0.30 black scrim inside the glass tint, raises `text2` to 80% white, and makes page cards 80% opaque. Console output gets a 0.58 black bed |
+| 2 | **Lua 5.1 / 5.2 / 5.3 selector** | Sky uses Lua **5.2**. v11 lets you pick the version explicitly; 5.1 has no `lua_pcallk` and uses a 4-arg `lua_pcall`, so the call convention is now version-aware |
+| 3 | **Symbol resolution via LC_SYMTAB** | `dlsym` only sees exported symbols; Sky's Lua is statically linked. New `discoverFunctionsViaSymtab` walks every loaded image's `nlist` table, so an unstripped (but unexported) `lua_*` still resolves. Bridge page now reports `resolved/12 · source · version` and the missing-function list |
+| 4 | **Nearby search takes value + type** | New bottom sheet with three fields: target value, numeric type (10 chips), hex range. Previously only the range was asked and value/type were silently taken from the search bar |
+| 5 | **Search runs off the main thread** | Full-memory scans were synchronous on the main thread → watchdog kills ("卡死/闪退"). Now a serial queue owns scanning, entry buttons disable while busy, and the result table refreshes on completion |
+| 6 | **Nearby-search runaway loop fixed** | `JJNearBySearch` pushed into `scratch` while iterating it; since `oldSlide == hit` self-matches, the vector grew without bound. Hits are now frozen, matches go to a separate vector, and lookup is a binary search (O(N log M) instead of O(N·M)) |
+| 7 | **HTML / JS / URL runner** | Restores the original H5GG capability. `h5gg.openHTML/openJS/openURL` plus a "页面" panel in the IDE (paste HTML, pick a file from Documents, run editor JS, open a URL). The runner replaces the whole floating window and injects `h5gg` through a real `JSContext` |
+| 8 | **Leak-safe return path** | Return via the `← H5GG` capsule, a 1.5 s long-press anywhere, or a long-press on the floating icon. Teardown clears `ctx["h5gg"]`, loads a blank page, nils the context, and drops the delegate — see [FIXES-11.0.md](FIXES-11.0.md) §7 |
+| 9 | **`gg.version()` fix** | The built-in Lua exposed `gg.VERSION` (string constant) but no `gg.version` function, so `gg.version()` raised *attempt to call a nil value*. Both `gg.version()` and `gg.getVersion()` now exist |
+| 10 | **Memory viewer multi-type** | Tap extra type chips to stack up to 4 readings per row (`i32 100 · f32 1.4 · u64 …`); long-press a chip to make it the primary type, which also snaps the step width (i8→1, i16→2, i32/f32→4, i64/f64→8) |
+| 11 | **Pointer chain format** | Results now read `Module  0xBASE` on the first line and `+0xOFFSET → 0xPTR +0x… → target` on the second, i.e. module name + base address + offset pointer |
+| 12 | **IDE overlay fix** | The template/page sheets had no working scrim (fixed-position overlay was not composited, and `scrim` sat under `.app`), so panels looked pasted on top of the editor. Now `body.dim .app{filter:brightness(.45)}` dims the content and sheets are capped at 72% height with a grab handle |
 
 ## What's new in v10
 

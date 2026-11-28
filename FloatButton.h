@@ -76,6 +76,11 @@
         
         UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc]initWithTarget:self action:@selector(tapMe)];
         [self addGestureRecognizer:tap];
+
+        // [v11] 长按悬浮图标：若正在运行 HTML/JS，切回 H5GG 主界面
+        UILongPressGestureRecognizer *lp=[[UILongPressGestureRecognizer alloc]initWithTarget:self action:@selector(longPressMe)];
+        lp.minimumPressDuration=0.9;
+        [self addGestureRecognizer:lp];
     }
     return self;
 }
@@ -119,6 +124,10 @@
 -(void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
 }
  
+-(void)longPressMe {
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"H5GGRunnerShouldClose" object:nil];
+}
+
 -(void)tapMe {
     NSLog(@"click FloatButton!");
     if(self.actionBlock){ _actionBlock(); }

@@ -75,6 +75,7 @@ GVData* PGVSharedData = &StaticGVSharedData;
 #include "H5GGStore.h"
 // [v10] 内存工具：地址行 / 内存查看 / 收藏页 / 指针链面板 / Hex
 #include "H5GGMemoryUI.h"
+#include "H5GGRunner.h"   // [v11] 原版 HTML/JS 运行时
 
 //原生 Lua 调试控制台（dylib 内输入框 + 执行 + 输出）
 #include "LuaConsole.h"

@@ -1241,3 +1241,55 @@ v10 起：
 ---
 
 *本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，当前构建 `10.0.0-studio`；7 Tab 原生工作台、内存查看、收藏地址、指针链反向搜索、液态玻璃 UI、全套搜索类型、宿主 Lua 桥接器、原生 Lua 控制台、Studio 脚本 IDE）。*
+
+---
+
+## 13. v11 新增与修复
+
+### 13.1 原版页面运行（JSExport）
+
+```js
+h5gg.openHTML(html, title);   // 运行一段 HTML，整个悬浮窗替换为页面
+h5gg.openJS(code, title);     // 执行 JS，console.log 回显在页面里
+h5gg.openURL(url, title);     // 打开在线地址（同样注入 h5gg）
+```
+
+运行期间 `h5gg.*` 全部可用（等价原版 index.html 环境）。返回方式：左上 `← H5GG`、全页长按 1.5s、长按悬浮图标。
+
+### 13.2 Lua 桥接版本与符号解析
+
+```js
+h5gg.luaBridgeSetVersion("5.2");   // "auto" / "5.1" / "5.2" / "5.3"
+h5gg.luaBridgeSymtab();            // 返回通过 Mach-O 符号表解析到的函数个数
+h5gg.luaBridgeInit("auto");        // dlsym → symtab → 内置 profile
+h5gg.luaBridgeStatus();
+// { resolved, resolvedTotal, symbolSource, luaVersion, candidates, state, error, ... }
+```
+
+`symbolSource` 取值：`dlsym` / `symtab` / `offsets` / `none`。
+
+### 13.3 Lua 侧
+
+```lua
+print(gg.version())      -- "11.0.0-studio"（新增函数，修复 attempt to call a nil value）
+print(gg.getVersion())   -- 同上
+print(gg.VERSION)        -- 字符串常量，保留兼容
+```
+
+### 13.4 邻近搜索
+
+```js
+h5gg.searchNearby("120", "I32", "0x100");   // 数值 / 类型 / 范围 三段独立
+```
+
+UI 侧 `H5GGNearbySheet` 提供同样的三段输入；引擎侧 `JJNearBySearch` 修复了
+"遍历中 push_back 导致自反馈膨胀"的崩溃点，匹配改为二分查找。
+
+### 13.5 内存读取
+
+`h5gg.readRows([addr...], type)` 行为不变，内存页现在会对**每个叠加类型**各调用一次（22 行/次），
+用于同屏展示 i32/f32/i64/u64 等多类型读数。
+
+---
+
+*本文档对应源码版本：`/workspace/H5GG-Optimized/`（基于 H5GG v7.9，当前构建 `11.0.0-studio`）。*

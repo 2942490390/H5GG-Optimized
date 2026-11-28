@@ -74,10 +74,10 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 // 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供
 + (UIColor*)bg      { return [self isDark] ? [UIColor colorWithRed:0.043 green:0.051 blue:0.078 alpha:1.0]
                                             : [UIColor colorWithRed:0.93 green:0.94 blue:0.97 alpha:1.0]; }
-+ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.094 green:0.106 blue:0.149 alpha:0.62]
-                                            : [UIColor colorWithWhite:1.0 alpha:0.72]; }
-+ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.145 green:0.165 blue:0.227 alpha:0.78]
-                                            : [UIColor colorWithWhite:0.90 alpha:0.90]; }
++ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.070 green:0.080 blue:0.115 alpha:0.80]
+                                            : [UIColor colorWithWhite:1.0 alpha:0.86]; }
++ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.120 green:0.138 blue:0.192 alpha:0.88]
+                                            : [UIColor colorWithWhite:0.94 alpha:0.94]; }
 + (UIColor*)row     { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.035]
                                             : [UIColor colorWithWhite:0.0 alpha:0.030]; }
 + (UIColor*)accent  { return [UIColor colorWithRed:0.49 green:0.36 blue:0.98 alpha:1.0]; }
@@ -85,10 +85,10 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 + (UIColor*)danger  { return [UIColor colorWithRed:1.00 green:0.32 blue:0.38 alpha:1.0]; }
 + (UIColor*)ok      { return [UIColor colorWithRed:0.20 green:0.84 blue:0.46 alpha:1.0]; }
 + (UIColor*)warn    { return [UIColor colorWithRed:1.00 green:0.72 blue:0.25 alpha:1.0]; }
-+ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:0.96 alpha:1.0]
++ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:0.99 alpha:1.0]
                                             : [UIColor colorWithWhite:0.08 alpha:1.0]; }
-+ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithWhite:0.62 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.38 alpha:1.0]; }
++ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithWhite:0.80 alpha:1.0]
+                                            : [UIColor colorWithWhite:0.35 alpha:1.0]; }
 + (UIColor*)separator { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.07]
                                              : [UIColor colorWithWhite:0.0 alpha:0.07]; }
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
@@ -225,14 +225,17 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
     [CATransaction commit];
 
     // 每次布局按主题刷新 tint 颜色（深浅色切换后即时生效）
+    // [v11] 深色模式必须叠加「压暗层」：ultraThin 材质几乎全透，
+    // 亮色游戏画面（如光遇白天场景）透上来后白字对比度不足，肉眼就是"文字看不清"。
+    // accent 提供品牌色，黑色 0.44/0.30 负责把背景压下去，同时保留玻璃的透光感。
     BOOL dark = [H5GGTheme isDark];
     _tintLayer.colors = dark
-        ? @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.16].CGColor,
-            (id)[[H5GGTheme accent2] colorWithAlphaComponent:0.07].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.015].CGColor]
+        ? @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.20].CGColor,
+            (id)[UIColor colorWithWhite:0.01 alpha:0.44].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.30].CGColor]
         : @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.10].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor];
+            (id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor];
     _tintLayer.locations = @[@0.0, @0.55, @1.0];
     _specularLayer.hidden = !dark;
 }
@@ -728,6 +731,215 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
         [v layoutInBounds:host.bounds];
     });
 }
+@end
+
+#pragma mark - 邻近搜索面板（数值 + 类型 + 范围）
+
+// [v11] 旧实现只弹一个"范围"输入框，数值和类型隐式取自主搜索框，
+// 用户无法为邻近搜索单独指定目标值 —— 这里改为三段式自绘面板。
+@interface H5GGNearbySheet : UIView <UITextFieldDelegate>
+@property (nonatomic, strong) H5GGGlassView* card;
+@property (nonatomic, strong) UITextField* valueField;
+@property (nonatomic, strong) UITextField* rangeField;
+@property (nonatomic, strong) NSMutableArray<H5GGChip*>* chips;
+@property (nonatomic, strong) NSArray* types;
+@property (nonatomic, copy) NSString* selType;
+@property (nonatomic, copy) void (^onConfirm)(NSString* value, NSString* type, NSString* range);
++ (void)showWithValue:(NSString*)value
+                 type:(NSString*)type
+                range:(NSString*)range
+           completion:(void (^)(NSString*, NSString*, NSString*))completion;
+@end
+
+@implementation H5GGNearbySheet
+
++ (void)showWithValue:(NSString*)value type:(NSString*)type range:(NSString*)range
+           completion:(void (^)(NSString*, NSString*, NSString*))completion
+{
+    H5GGOnMain(^{
+        UIWindow* host = H5GGAlertHostWindow();
+        if (!host) return;
+        H5GGNearbySheet* sheet = [[H5GGNearbySheet alloc] initWithFrame:host.bounds];
+        sheet.onConfirm = completion;
+        sheet.selType = type.length ? type : @"I32";
+        sheet.valueField.text = value ?: @"";
+        sheet.rangeField.text = range.length ? range : @"0x100";
+        [host addSubview:sheet];
+        [host bringSubviewToFront:sheet];
+        [sheet refreshChips];
+    });
+}
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+    if (self = [super initWithFrame:frame]) {
+        self.types = @[@"I8",@"U8",@"I16",@"U16",@"I32",
+                       @"U32",@"I64",@"U64",@"F32",@"F64"];
+        self.chips = [NSMutableArray array];
+        self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
+
+        // 关键：cancelsTouchesInView = NO，否则卡片内的输入框/chips/按钮点击会被手势吞掉
+        UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(bgTap:)];
+        tap.cancelsTouchesInView = NO;
+        [self addGestureRecognizer:tap];
+
+        self.card = [[H5GGGlassView alloc] initWithFrame:CGRectZero];
+        self.card.cornerRadius = 18;
+        [self addSubview:self.card];
+
+        UILabel* title = H5GGLbl(@"邻近搜索", 14, YES, [H5GGTheme text]);
+        title.tag = 1;
+        [self.card addSubview:title];
+
+        CGFloat y = 44;
+        UILabel* l1 = H5GGLbl(@"目标数值", 10, YES, [H5GGTheme text2]);
+        l1.tag = 2;
+        [self.card addSubview:l1];
+
+        self.valueField = H5GGFld(@"要匹配的数值，如 100 或 1.5", 32);
+        self.valueField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        self.valueField.delegate = self;
+        self.valueField.tag = 3;
+        [self.card addSubview:self.valueField];
+
+        UILabel* l2 = H5GGLbl(@"数值类型", 10, YES, [H5GGTheme text2]);
+        l2.tag = 4;
+        [self.card addSubview:l2];
+
+        for (NSInteger i = 0; i < (NSInteger)self.types.count; i++) {
+            H5GGChip* c = H5GGMakeChip(self.types[i], 26);
+            c.titleLabel.font = [H5GGTheme font:10.5 bold:YES];
+            c.tag = 300 + i;
+            [c addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [self.card addSubview:c];
+            [self.chips addObject:c];
+        }
+
+        UILabel* l3 = H5GGLbl(@"邻近范围（十六进制，0x2 ~ 0x1000）", 10, YES, [H5GGTheme text2]);
+        l3.tag = 5;
+        [self.card addSubview:l3];
+
+        self.rangeField = H5GGFld(@"0x100", 32);
+        self.rangeField.keyboardType = UIKeyboardTypeASCIICapable;
+        self.rangeField.delegate = self;
+        self.rangeField.tag = 6;
+        [self.card addSubview:self.rangeField];
+
+        UIButton* cancel = H5GGBtn(@"取消", [H5GGTheme card2], 36);
+        cancel.tag = 7;
+        [cancel addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
+        [self.card addSubview:cancel];
+
+        UIButton* ok = H5GGBtn(@"确定", [H5GGTheme accent], 36);
+        ok.tag = 8;
+        [ok addTarget:self action:@selector(confirm) forControlEvents:UIControlEventTouchUpInside];
+        [self.card addSubview:ok];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardWillChange:)
+                                                     name:UIKeyboardWillChangeFrameNotification object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+
+- (void)refreshChips
+{
+    for (NSUInteger i = 0; i < self.chips.count; i++)
+        self.chips[i].on = [self.types[i] isEqualToString:self.selType];
+}
+
+- (void)chipTapped:(H5GGChip*)c
+{
+    NSInteger i = c.tag - 300;
+    if (i < 0 || i >= (NSInteger)self.types.count) return;
+    self.selType = self.types[i];
+    [self refreshChips];
+}
+
+- (void)keyboardWillChange:(NSNotification*)n
+{
+    CGRect kb = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect local = [self.superview convertRect:kb fromView:nil];
+    CGFloat overlap = CGRectGetMaxY(self.frame) - CGRectGetMinY(local);
+    CGFloat shift = overlap > 0 ? MIN(overlap, 260) : 0;
+    [UIView animateWithDuration:0.22 animations:^{
+        self.card.transform = CGAffineTransformMakeTranslation(0, -shift);
+    }];
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    CGFloat cw = MIN(360, W - 28);
+    CGFloat pad = 14;
+
+    CGFloat y = 44;
+    CGFloat fieldH = 32, labelH = 14, gap = 5;
+    y += labelH + gap + fieldH + 12;                 // 数值
+    y += labelH + gap + 26 + 6 + 26 + 14;            // 类型两行
+    y += labelH + gap + fieldH + 14;                 // 范围
+    CGFloat ch = y + 36 + 12;                        // 按钮行
+
+    CGFloat cx = (W - cw) / 2;
+    CGFloat cy = MAX(16, (H - ch) / 2);
+    self.card.frame = CGRectMake(cx, cy, cw, ch);
+
+    CGFloat innerW = cw - pad * 2;
+    [[self.card viewWithTag:1] setFrame:CGRectMake(pad, 12, innerW, 20)];
+
+    CGFloat py = 44;
+    [[self.card viewWithTag:2] setFrame:CGRectMake(pad, py, innerW, labelH)];
+    py += labelH + gap;
+    self.valueField.frame = CGRectMake(pad, py, innerW, fieldH);
+    py += fieldH + 12;
+
+    [[self.card viewWithTag:4] setFrame:CGRectMake(pad, py, innerW, labelH)];
+    py += labelH + gap;
+    CGFloat chipW = (innerW - 4 * 4) / 5.0;
+    for (NSInteger i = 0; i < (NSInteger)self.chips.count; i++) {
+        NSInteger row = i / 5, col = i % 5;
+        self.chips[i].frame = CGRectMake(pad + col * (chipW + 4), py + row * 32, chipW, 26);
+    }
+    py += 26 + 6 + 26 + 14;
+
+    [[self.card viewWithTag:5] setFrame:CGRectMake(pad, py, innerW, labelH)];
+    py += labelH + gap;
+    self.rangeField.frame = CGRectMake(pad, py, innerW, fieldH);
+    py += fieldH + 14;
+
+    CGFloat bw = (innerW - 10) / 2;
+    [[self.card viewWithTag:7] setFrame:CGRectMake(pad, py, bw, 36)];
+    [[self.card viewWithTag:8] setFrame:CGRectMake(pad + bw + 10, py, bw, 36)];
+}
+
+- (void)bgTap:(UITapGestureRecognizer*)g
+{
+    CGPoint p = [g locationInView:self];
+    if (!CGRectContainsPoint(self.card.frame, p)) [self dismiss];
+}
+
+- (void)confirm
+{
+    NSString* v = [self.valueField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSString* r = [self.rangeField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (!v.length) { [H5GGNativeToast show:@"请输入目标数值"]; return; }
+    if (![r.lowercaseString hasPrefix:@"0x"]) { [H5GGNativeToast show:@"范围需以 0x 开头"]; return; }
+    void (^cb)(NSString*, NSString*, NSString*) = self.onConfirm;
+    NSString* type = [self.selType copy];   // 先取值，dismiss 后 self 可能已释放
+    [self dismiss];
+    H5GGOnMain(^{ if (cb) cb(v, type, r); });
+}
+
+- (void)dismiss
+{
+    [self endEditing:YES];
+    [self removeFromSuperview];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField*)tf { [tf resignFirstResponder]; return YES; }
+
 @end
 
 #endif /* H5GG_UIBase_h */

@@ -19,6 +19,8 @@
 #include <mach/vm_map.h>
 #include <mach/vm_region.h>
 #include <mach-o/dyld.h>
+#include <mach-o/nlist.h>
+#include <mach-o/loader.h>
 #include <dlfcn.h>
 #include <string.h>
 #include <stdlib.h>
@@ -124,6 +126,7 @@ typedef const char* (*H5GG_lua_tolstring_t)(void* L, int idx, size_t* len);
 typedef double  (*H5GG_lua_tonumber_t)(void* L, int idx);
 typedef int     (*H5GG_lua_loadstring_t)(void* L, const char* s);
 typedef int     (*H5GG_lua_pcallk_t)(void* L, int nargs, int nresults, int errfunc, void* ctx, void* k);
+typedef int     (*H5GG_lua_pcall_t)(void* L, int nargs, int nresults, int errfunc);   // Lua 5.1
 typedef void    (*H5GG_lua_pushnumber_t)(void* L, double n);
 typedef void    (*H5GG_lua_pushstring_t)(void* L, const char* s);
 typedef void    (*H5GG_lua_pushnil_t)(void* L);
@@ -218,6 +221,8 @@ static NSDictionary* H5GGProfileSky79(void)
     pid_t _pid;
     uint64_t _luaState;
     NSString* _profile;
+    NSString* _symbolSource;
+    int _luaVersion;              // 51 / 52 / 53 / 0 = 未指定
     NSMutableDictionary* _offsets;
     NSString* _lastError;
     BOOL _helpersInstalled;
@@ -230,6 +235,7 @@ static NSDictionary* H5GGProfileSky79(void)
     H5GG_lua_tonumber_t    _tonumber;
     H5GG_lua_loadstring_t  _loadstring;
     H5GG_lua_pcallk_t      _pcallk;
+    H5GG_lua_pcall_t       _pcall;      // 5.1 的 lua_pcall（4 参），与 pcallk 分开保存
     H5GG_lua_pushnumber_t  _pushnumber;
     H5GG_lua_pushstring_t  _pushstring;
     H5GG_lua_pushnil_t     _pushnil;
@@ -270,6 +276,7 @@ static NSDictionary* H5GGProfileSky79(void)
 {
     _gettop = NULL; _settop = NULL; _getglobal = NULL; _luaType = NULL;
     _tolstring = NULL; _tonumber = NULL; _loadstring = NULL; _pcallk = NULL;
+    _pcall = NULL;
     _pushnumber = NULL; _pushstring = NULL; _pushnil = NULL;
     _gettable = NULL; _pop = NULL;
 }
@@ -282,7 +289,29 @@ static NSDictionary* H5GGProfileSky79(void)
     _luaState = 0;
     _helpersInstalled = NO;
     _profile = @"none";
+    _symbolSource = @"none";
     _lastError = @"";
+}
+
+#pragma mark - Lua 版本
+
+- (void)setLuaVersion:(NSString*)ver
+{
+    NSString* v = [ver isKindOfClass:NSString.class] ? ver.lowercaseString : @"auto";
+    if ([v containsString:@"5.1"]) _luaVersion = 51;
+    else if ([v containsString:@"5.2"]) _luaVersion = 52;
+    else if ([v containsString:@"5.3"]) _luaVersion = 53;
+    else _luaVersion = 0;
+    // 版本切换会改变 pcall 的调用约定，重新解析一次
+    if (_gettop || _pcallk || _pcall) [self resolveFunctions];
+}
+
+- (NSString*)luaVersion
+{
+    if (_luaVersion == 51) return @"5.1";
+    if (_luaVersion == 52) return @"5.2";
+    if (_luaVersion == 53) return @"5.3";
+    return @"auto";
 }
 
 - (void)setTargetPort:(mach_port_t)port pid:(pid_t)pid
@@ -323,6 +352,79 @@ static NSDictionary* H5GGProfileSky79(void)
     uint32_t n = _dyld_image_count();
     if (index < 0 || (uint32_t)index >= n) return 0;
     return (uint64_t)_dyld_get_image_header((uint32_t)index);
+}
+
+// 前向声明：符号表扫描同样需要校验地址可执行，避免拿到脏地址当函数指针
+static BOOL H5GGIsExecutablePointer(uint64_t addr);
+
+// [v11] Mach-O 符号表扫描
+// dlsym 只能拿到「导出」符号；光遇这类游戏的 Lua 是静态链入的，通常不导出。
+// 但只要二进制没被完全 strip，LC_SYMTAB 的 nlist 里仍保留本地函数名，
+// 直接遍历所有已加载 image 的符号表即可拿到真实地址 —— 这是"无法解析符号"的正解。
+- (int)discoverFunctionsViaSymtab
+{
+    int found = 0;
+    uint32_t total = _dyld_image_count();
+
+    for (uint32_t i = 0; i < total && found < 14; i++) {
+        const struct mach_header_64* hdr =
+            (const struct mach_header_64*)_dyld_get_image_header(i);
+        if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+
+        const struct symtab_command* symtab = NULL;
+        const uint8_t* cmdPtr = (const uint8_t*)(hdr + 1);
+        for (uint32_t c = 0; c < hdr->ncmds; c++) {
+            const struct load_command* lc = (const struct load_command*)cmdPtr;
+            if (!lc->cmdsize) break;
+            if (lc->cmd == LC_SYMTAB) { symtab = (const struct symtab_command*)lc; break; }
+            cmdPtr += lc->cmdsize;
+        }
+        if (!symtab || !symtab->nsyms || !symtab->strsize) continue;
+
+        const struct nlist_64* syms =
+            (const struct nlist_64*)((const uint8_t*)hdr + symtab->symoff);
+        const char* strtab = (const char*)hdr + symtab->stroff;
+
+        for (uint32_t k = 0; k < symtab->nsyms; k++) {
+            uint32_t strx = syms[k].n_un.n_strx;
+            if (!strx || strx >= symtab->strsize) continue;
+            if ((syms[k].n_type & N_TYPE) != N_SECT) continue;
+            const char* raw = strtab + strx;
+            if (raw[0] != '_') continue;
+            const char* nm = raw + 1;
+            if (strncmp(nm, "lua", 3) != 0) continue;
+
+            uint64_t addr = (uint64_t)syms[k].n_value + (uint64_t)slide;
+            if (!H5GGIsExecutablePointer(addr)) continue;
+
+#define H5GG_SYM(field, literal) \
+            if (!(field) && strcmp(nm, literal) == 0) { \
+                (field) = (__typeof__(field))(uintptr_t)addr; found++; continue; \
+            }
+            H5GG_SYM(_gettop,     "lua_gettop")
+            H5GG_SYM(_settop,     "lua_settop")
+            H5GG_SYM(_getglobal,  "lua_getglobal")
+            H5GG_SYM(_luaType,    "lua_type")
+            H5GG_SYM(_tolstring,  "lua_tolstring")
+            H5GG_SYM(_tonumber,   "lua_tonumber")
+            H5GG_SYM(_loadstring, "luaL_loadstring")
+            H5GG_SYM(_pcallk,     "lua_pcallk")
+            H5GG_SYM(_pcall,      "lua_pcall")
+            H5GG_SYM(_pushnumber, "lua_pushnumber")
+            H5GG_SYM(_pushstring, "lua_pushstring")
+            H5GG_SYM(_pushnil,    "lua_pushnil")
+            H5GG_SYM(_gettable,   "lua_gettable")
+#undef H5GG_SYM
+        }
+    }
+    if (found > 0) {
+        _symbolSource = @"symtab";
+        // 只找到 lua_pcall（没有 k）→ 基本可判定是 5.1
+        if (!_pcallk && _pcall && _luaVersion == 0) _luaVersion = 51;
+        if (!_pcall && _pcallk && _luaVersion == 0) _luaVersion = 52;   // 5.2/5.3 共用 pcallk
+    }
+    return found;
 }
 
 - (int)discoverFunctionsViaDlsym
@@ -384,10 +486,18 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
 
 - (BOOL)resolveFunctions
 {
-    // 1) 先用 dlsym 尝试（游戏若导出符号，最稳妥）
-    [self discoverFunctionsViaDlsym];
+    _symbolSource = @"none";
 
-    // 2) 用 profile 偏移补全（相对 image header）
+    // 1) dlsym：游戏导出 lua_* 时最稳妥
+    int viaDlsym = [self discoverFunctionsViaDlsym];
+    if (viaDlsym > 0) _symbolSource = @"dlsym";
+
+    // 2) Mach-O 符号表（LC_SYMTAB）：静态链入、未导出但未 strip 的情况
+    if (!_gettop || !_settop || !_getglobal || !_loadstring || (!_pcallk && !_pcall)) {
+        if ([self discoverFunctionsViaSymtab] > 0) _symbolSource = @"symtab";
+    }
+
+    // 3) profile / 自定义偏移兜底（相对 image header）
     int idx = (int)[_offsets[@"imageIndex"] integerValue];
     uint64_t base = [self imageHeaderForIndex:idx];
     uint64_t baseOff = [_offsets[@"baseOffset"] unsignedLongLongValue];
@@ -399,7 +509,9 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
         NSNumber* off = _offsets[_k]; \
         if (off && [off isKindOfClass:NSNumber.class]) { \
             uint64_t _a = base + [off unsignedLongLongValue]; \
-            if (H5GGIsExecutablePointer(_a)) (field) = (__typeof__(field))(uintptr_t)_a; \
+            if (H5GGIsExecutablePointer(_a)) { \
+                (field) = (__typeof__(field))(uintptr_t)_a; \
+            } \
         } \
     } \
 } while(0)
@@ -411,12 +523,33 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     RESOLVE(_tonumber,   "tonumber");
     RESOLVE(_loadstring, "loadstring");
     RESOLVE(_pcallk,     "pcallk");
+    RESOLVE(_pcall,      "pcall");
     if (!_pcallk) RESOLVE(_pcallk, "dostring");
 #undef RESOLVE
 
+    BOOL hasCall = (_pcallk != NULL) || (_pcall != NULL);
+    if ([_symbolSource isEqualToString:@"none"] &&
+        (_gettop || _settop || _getglobal || _loadstring)) _symbolSource = @"offsets";
     BOOL ok = _gettop && _settop && _getglobal && _luaType && _tolstring &&
-              _loadstring && _pcallk;
-    if (!ok) _lastError = @"Lua 函数指针解析不完整: 请 useProfile 或 setOffsets 配置正确偏移";
+              _loadstring && hasCall;
+
+    if (!ok) {
+        NSMutableArray* missing = [NSMutableArray array];
+        if (!_gettop) [missing addObject:@"gettop"];
+        if (!_settop) [missing addObject:@"settop"];
+        if (!_getglobal) [missing addObject:@"getglobal"];
+        if (!_luaType) [missing addObject:@"type"];
+        if (!_tolstring) [missing addObject:@"tolstring"];
+        if (!_loadstring) [missing addObject:@"loadstring"];
+        if (!hasCall) [missing addObject:@"pcall/pcallk"];
+        _lastError = [NSString stringWithFormat:
+            @"Lua 函数解析不完整（缺少 %@）。该游戏的 Lua 常被静态链入并 strip，"
+             "请先在「版本」里选择游戏使用的 Lua 版本（光遇=5.2），"
+             "仍失败则需按版本填入自定义偏移。",
+            [missing componentsJoinedByString:@", "]];
+    } else {
+        _lastError = @"";
+    }
     return ok;
 }
 
@@ -586,9 +719,20 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     d[@"pid"] = @(_pid);
     d[@"inProcess"] = @(_port == mach_task_self());
     d[@"candidates"] = @(_candidates.count);
-    d[@"functionsReady"] = @(_gettop && _settop && _getglobal && _luaType && _tolstring && _loadstring && _pcallk);
+    d[@"functionsReady"] = @(_gettop && _settop && _getglobal && _luaType && _tolstring && _loadstring && (_pcallk || _pcall));
     d[@"helpersInstalled"] = @(_helpersInstalled);
     d[@"error"] = _lastError ?: @"";
+    // [v11] 诊断字段：让 UI 能明确告诉用户"卡在哪一步"
+    d[@"luaVersion"] = [self luaVersion];
+    d[@"symbolSource"] = _symbolSource ?: @"none";
+    int resolved = 0;
+    if (_gettop) resolved++; if (_settop) resolved++; if (_getglobal) resolved++;
+    if (_luaType) resolved++; if (_tolstring) resolved++; if (_tonumber) resolved++;
+    if (_loadstring) resolved++; if (_pcallk || _pcall) resolved++;
+    if (_pushnumber) resolved++; if (_pushstring) resolved++; if (_pushnil) resolved++;
+    if (_gettable) resolved++;
+    d[@"resolved"] = @(resolved);
+    d[@"resolvedTotal"] = @(12);
     return d;
 }
 
@@ -599,7 +743,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     NSString* safeCode = H5GGSanitizeCode(code);
     if (!safeCode) return @"代码为空或类型无效（需非空字符串，且长度 < 1MB）";
     if (!_luaState) return @"未设置 lua_State（先 luaBridgeScan / luaBridgeSetState）";
-    if (!_gettop || !_settop || !_loadstring || !_pcallk || !_tolstring) {
+    if (!_gettop || !_settop || !_loadstring || (!_pcallk && !_pcall) || !_tolstring) {
         return @"Lua 函数指针未就绪（先 luaBridgeInit / luaBridgeSetOffsets / luaBridgeDlsym）";
     }
     if (_port != mach_task_self()) {
@@ -616,7 +760,8 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
         if (st != 0) {
             error = H5GGSafeLuaError(L, _tolstring, _luaType, @"loadstring 编译失败");
         } else {
-            st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
+            if (_pcallk) st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
+            else        st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
             if (st != 0) {
                 error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 执行失败");
             }
@@ -675,7 +820,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 {
     NSString* safeName = H5GGSafeString(name);
     if (!safeName || !safeName.length) return @"函数名无效（需非空字符串）";
-    if (!_luaState || !_gettop || !_getglobal || !_pcallk || !_settop || !_tolstring) {
+    if (!_luaState || !_gettop || !_getglobal || (!_pcallk && !_pcall) || !_settop || !_tolstring) {
         return @"Lua 桥接器未就绪";
     }
     if (_port != mach_task_self()) return @"跨进程模式不支持直接执行宿主 Lua 函数";
@@ -703,7 +848,8 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
                     if (_pushnil) { _pushnil(L); argc++; } // NSNull / 其他类型 → nil
                 }
             }
-            int st = _pcallk(L, argc, 0, 0, NULL, NULL);
+            int st = _pcallk ? _pcallk(L, argc, 0, 0, NULL, NULL)
+                             : _pcall(L, argc, 0, 0);
             if (st != 0) error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 调用失败");
         }
     }

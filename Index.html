@@ -122,9 +122,11 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 .status .grow{flex:1;margin-right:0}
 
 /* drawer */
-.scrim{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;
-  transition:opacity .18s ease;z-index:20}
-.scrim.on{opacity:1;pointer-events:auto}
+.scrim{position:fixed;left:0;top:0;right:0;bottom:0;z-index:20;background:rgba(0,0,0,.58);display:none;pointer-events:none;
+  transition:none}   /* [v11] opacity 过渡在部分 WebView 下不落终值，遮罩会看不见 */
+.scrim.on{display:block;pointer-events:auto}
+/* [v11] 面板/抽屉打开时压暗内容层：不依赖 fixed 遮罩的合成，任何 WebView 都生效 */
+body.dim .app{filter:brightness(.45)}
 .drawer{position:fixed;top:0;bottom:0;width:min(78%,300px);z-index:21;
   background:linear-gradient(180deg,#12141f,#0b0d15);
   border-right:1px solid var(--line);box-shadow:18px 0 44px rgba(0,0,0,.5);
@@ -156,16 +158,20 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 .api:active{background:rgba(124,92,255,.16)}
 
 /* template menu */
-.sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;padding:10px 10px 16px;
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;padding:8px 10px 14px;
   background:linear-gradient(180deg,#141725,#0b0d15);border-top:1px solid var(--line);
   border-radius:18px 18px 0 0;transform:translateY(102%);
+  max-height:72%;overflow-y:auto;-webkit-overflow-scrolling:touch;
   transition:transform .24s cubic-bezier(.3,.9,.35,1);box-shadow:0 -18px 44px rgba(0,0,0,.55)}
+.sheet::before{content:"";display:block;width:34px;height:3px;border-radius:2px;
+  background:rgba(255,255,255,.22);margin:0 auto 8px}
 .sheet.on{transform:translateY(0)}
 .sheet .h{font-size:10px;color:var(--dim);padding:2px 4px 8px;letter-spacing:.3px}
 .sheet .it{display:flex;align-items:center;justify-content:space-between;
-  padding:10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:6px;
-  border:1px solid var(--line)}
-.sheet .it .a{font-size:11.5px;font-weight:600}
+  padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:5px;
+  border:1px solid var(--line);min-width:0}
+.sheet .it > div:first-child{min-width:0;overflow:hidden}
+.sheet .it .a{font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sheet .it .b{font-size:9px;color:var(--dim);margin-top:1px}
 .sheet .it:active{background:rgba(124,92,255,.18)}
 
@@ -208,6 +214,7 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
     <button class="btn" id="btnSave">保存</button>
     <button class="btn" id="btnNew">新建</button>
     <button class="btn" id="btnTpl">模板</button>
+    <button class="btn" id="btnPage">页面</button>
     <div class="spacer"></div>
     <span class="hint">⌘/Ctrl + Enter 运行</span>
   </div>
@@ -253,6 +260,23 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 <div class="sheet" id="sheet">
   <div class="h">插入模板（点击直接写入编辑器）</div>
   <div id="tplList"></div>
+</div>
+
+<div class="sheet" id="pageSheet">
+  <div class="h">运行页面 · 整个窗口替换为网页，长按悬浮图标返回</div>
+  <div class="it" data-page="html">
+    <div><div class="a">运行 HTML 源码</div><div class="b">粘贴一段 HTML，全屏渲染</div></div>
+    <span class="tag">HTML</span>
+  </div>
+  <div class="it" data-page="js">
+    <div><div class="a">运行编辑器里的 JS</div><div class="b">用当前代码，控制台输出回显</div></div>
+    <span class="tag">JS</span>
+  </div>
+  <div class="it" data-page="url">
+    <div><div class="a">打开在线地址</div><div class="b">https:// 开头的链接</div></div>
+    <span class="tag">URL</span>
+  </div>
+  <div id="pageFiles"></div>
 </div>
 
 <script>
@@ -597,16 +621,28 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
   });
 
   /* ---------------- 抽屉 ---------------- */
+  // [v11] 只用 class 切换时，部分 WebView 的 opacity 过渡不会落到终值，
+  // 遮罩看起来"没出现"（模板面板像直接压在编辑器上）。这里用内联样式兜底。
+  function showScrim(on){
+    var sc = document.getElementById('scrim');
+    if (!sc) return;
+    sc.className = on ? 'scrim on' : 'scrim';
+    sc.style.display = on ? 'block' : 'none';
+    document.body.className = on ? 'dim' : '';
+  }
+
   function closeAll(){
     document.getElementById('drawer').className = 'drawer';
     document.getElementById('help').className = 'drawer right';
     document.getElementById('sheet').className = 'sheet';
-    document.getElementById('scrim').className = 'scrim';
+    var ps = document.getElementById('pageSheet');
+    if (ps) ps.className = 'sheet';
+    showScrim(false);
   }
   function openDrawer(id){
     closeAll();
     document.getElementById(id).className = (id === 'help' ? 'drawer right' : 'drawer') + ' on';
-    document.getElementById('scrim').className = 'scrim on';
+    showScrim(true);
     if (id === 'drawer') refreshFiles();
   }
   document.getElementById('btnFiles').onclick = function(){ openDrawer('drawer'); };
@@ -616,9 +652,72 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
     if (s.className.indexOf('on') >= 0) { closeAll(); return; }
     closeAll();
     s.className = 'sheet on';
-    document.getElementById('scrim').className = 'scrim on';
+    showScrim(true);
   };
   document.getElementById('scrim').onclick = closeAll;
+
+  /* ---------------- 运行页面 ---------------- */
+  function refreshPageFiles(){
+    var box = document.getElementById('pageFiles');
+    if (!box) return;
+    box.innerHTML = '';
+    var fs = [];
+    try { fs = (h5gg && h5gg.listScriptFiles && h5gg.listScriptFiles()) || []; } catch(e) { fs = []; }
+    var n = 0;
+    for (var i = 0; i < fs.length && n < 8; i++) {
+      var f = fs[i], nm = f.name || '';
+      if (!/\.(html?|js)$/i.test(nm)) continue;
+      n++;
+      (function(file){
+        var d = document.createElement('div');
+        d.className = 'it';
+        var kb = Math.max(1, Math.round((file.size || 0) / 1024));
+        d.innerHTML = '<div><div class="a">' + file.name + '</div><div class="b">' +
+                      kb + ' KB · 点击运行</div></div><span class="tag">RUN</span>';
+        d.onclick = function(){
+          try {
+            var txt = h5gg.readTextFile(file.path || file.name) || '';
+            if (!txt) { alert('读取失败：' + file.name); return; }
+            closeAll();
+            if (/\.html?$/i.test(file.name)) h5gg.openHTML(txt, file.name);
+            else h5gg.openJS(txt, file.name);
+          } catch(e) { alert('运行失败：' + e); }
+        };
+        box.appendChild(d);
+      })(f);
+    }
+  }
+
+  function bindPage(){
+    var btn = document.getElementById('btnPage');
+    if (!btn) return;
+    btn.onclick = function(){
+      var ps = document.getElementById('pageSheet');
+      if (ps.className.indexOf('on') >= 0) { closeAll(); return; }
+      closeAll();
+      refreshPageFiles();
+      ps.className = 'sheet on';
+      showScrim(true);
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('#pageSheet [data-page]'), function(el){
+      el.onclick = function(){
+        var k = el.getAttribute('data-page');
+        if (k === 'html') {
+          var h = prompt('粘贴 HTML 源码（可只写片段）');
+          if (h && h.length) { closeAll(); h5gg.openHTML(h, '自定义 HTML'); }
+        } else if (k === 'js') {
+          var code = document.getElementById('code').value || '';
+          if (!code.length) { alert('编辑器是空的'); return; }
+          closeAll();
+          h5gg.openJS(code, '编辑器 JS');
+        } else if (k === 'url') {
+          var u = prompt('输入网址（https:// 开头）');
+          if (u && u.length) { closeAll(); h5gg.openURL(u, u); }
+        }
+      };
+    });
+  }
+  bindPage();
   Array.prototype.forEach.call(document.querySelectorAll('[data-close]'), function(el){
     el.onclick = closeAll;
   });

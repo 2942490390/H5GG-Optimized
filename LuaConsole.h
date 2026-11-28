@@ -100,8 +100,10 @@ static UIWindow* gLuaConsoleWindow = nil;
         [self addSubview:self.codeView];
 
         self.outputView = [[UITextView alloc] init];
-        self.outputView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
-        self.outputView.textColor = [H5GGTheme text2];
+        // [v11] 输出区加深底色、提亮正文：原来 0.35 黑 + 62% 白在亮背景上很难读
+        self.outputView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
+        self.outputView.textColor = [H5GGTheme isDark] ? [UIColor colorWithWhite:0.88 alpha:1.0]
+                                                       : [UIColor colorWithWhite:0.16 alpha:1.0];
         self.outputView.font = [H5GGTheme mono:10 bold:NO];
         self.outputView.editable = NO;
         self.outputView.layer.cornerRadius = 8;

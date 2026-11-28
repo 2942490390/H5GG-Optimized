@@ -122,9 +122,11 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 .status .grow{flex:1;margin-right:0}
 
 /* drawer */
-.scrim{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;
-  transition:opacity .18s ease;z-index:20}
-.scrim.on{opacity:1;pointer-events:auto}
+.scrim{position:fixed;left:0;top:0;right:0;bottom:0;z-index:20;background:rgba(0,0,0,.58);display:none;pointer-events:none;
+  transition:none}   /* [v11] opacity 过渡在部分 WebView 下不落终值，遮罩会看不见 */
+.scrim.on{display:block;pointer-events:auto}
+/* [v11] 面板/抽屉打开时压暗内容层：不依赖 fixed 遮罩的合成，任何 WebView 都生效 */
+body.dim .app{filter:brightness(.45)}
 .drawer{position:fixed;top:0;bottom:0;width:min(78%,300px);z-index:21;
   background:linear-gradient(180deg,#12141f,#0b0d15);
   border-right:1px solid var(--line);box-shadow:18px 0 44px rgba(0,0,0,.5);
@@ -156,16 +158,20 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 .api:active{background:rgba(124,92,255,.16)}
 
 /* template menu */
-.sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;padding:10px 10px 16px;
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;padding:8px 10px 14px;
   background:linear-gradient(180deg,#141725,#0b0d15);border-top:1px solid var(--line);
   border-radius:18px 18px 0 0;transform:translateY(102%);
+  max-height:72%;overflow-y:auto;-webkit-overflow-scrolling:touch;
   transition:transform .24s cubic-bezier(.3,.9,.35,1);box-shadow:0 -18px 44px rgba(0,0,0,.55)}
+.sheet::before{content:"";display:block;width:34px;height:3px;border-radius:2px;
+  background:rgba(255,255,255,.22);margin:0 auto 8px}
 .sheet.on{transform:translateY(0)}
 .sheet .h{font-size:10px;color:var(--dim);padding:2px 4px 8px;letter-spacing:.3px}
 .sheet .it{display:flex;align-items:center;justify-content:space-between;
-  padding:10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:6px;
-  border:1px solid var(--line)}
-.sheet .it .a{font-size:11.5px;font-weight:600}
+  padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:5px;
+  border:1px solid var(--line);min-width:0}
+.sheet .it > div:first-child{min-width:0;overflow:hidden}
+.sheet .it .a{font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sheet .it .b{font-size:9px;color:var(--dim);margin-top:1px}
 .sheet .it:active{background:rgba(124,92,255,.18)}
 
@@ -208,6 +214,7 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
     <button class="btn" id="btnSave">Save</button>
     <button class="btn" id="btnNew">New</button>
     <button class="btn" id="btnTpl">Templates</button>
+    <button class="btn" id="btnPage">Page</button>
     <div class="spacer"></div>
     <span class="hint">⌘/Ctrl + Enter to run</span>
   </div>
@@ -253,6 +260,23 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 <div class="sheet" id="sheet">
   <div class="h">Insert a template (click to write into the editor)</div>
   <div id="tplList"></div>
+</div>
+
+<div class="sheet" id="pageSheet">
+  <div class="h">Run page · replaces the whole window; long-press the floating icon to go back</div>
+  <div class="it" data-page="html">
+    <div><div class="a">Run HTML source</div><div class="b">Paste HTML and render it full screen</div></div>
+    <span class="tag">HTML</span>
+  </div>
+  <div class="it" data-page="js">
+    <div><div class="a">Run editor JavaScript</div><div class="b">Uses current code, console output shown</div></div>
+    <span class="tag">JS</span>
+  </div>
+  <div class="it" data-page="url">
+    <div><div class="a">Open online URL</div><div class="b">Links starting with https://</div></div>
+    <span class="tag">URL</span>
+  </div>
+  <div id="pageFiles"></div>
 </div>
 
 <script>
@@ -597,16 +621,28 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
   });
 
   /* ---------------- Drawer ---------------- */
+  // [v11] 只用 class 切换时，部分 WebView 的 opacity 过渡不会落到终值，
+  // 遮罩看起来"没出现"（模板面板像直接压在编辑器上）。这里用内联样式兜底。
+  function showScrim(on){
+    var sc = document.getElementById('scrim');
+    if (!sc) return;
+    sc.className = on ? 'scrim on' : 'scrim';
+    sc.style.display = on ? 'block' : 'none';
+    document.body.className = on ? 'dim' : '';
+  }
+
   function closeAll(){
     document.getElementById('drawer').className = 'drawer';
     document.getElementById('help').className = 'drawer right';
     document.getElementById('sheet').className = 'sheet';
-    document.getElementById('scrim').className = 'scrim';
+    var ps = document.getElementById('pageSheet');
+    if (ps) ps.className = 'sheet';
+    showScrim(false);
   }
   function openDrawer(id){
     closeAll();
     document.getElementById(id).className = (id === 'help' ? 'drawer right' : 'drawer') + ' on';
-    document.getElementById('scrim').className = 'scrim on';
+    showScrim(true);
     if (id === 'drawer') refreshFiles();
   }
   document.getElementById('btnFiles').onclick = function(){ openDrawer('drawer'); };
@@ -616,9 +652,72 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
     if (s.className.indexOf('on') >= 0) { closeAll(); return; }
     closeAll();
     s.className = 'sheet on';
-    document.getElementById('scrim').className = 'scrim on';
+    showScrim(true);
   };
   document.getElementById('scrim').onclick = closeAll;
+
+  /* ---------------- run page ---------------- */
+  function refreshPageFiles(){
+    var box = document.getElementById('pageFiles');
+    if (!box) return;
+    box.innerHTML = '';
+    var fs = [];
+    try { fs = (h5gg && h5gg.listScriptFiles && h5gg.listScriptFiles()) || []; } catch(e) { fs = []; }
+    var n = 0;
+    for (var i = 0; i < fs.length && n < 8; i++) {
+      var f = fs[i], nm = f.name || '';
+      if (!/\.(html?|js)$/i.test(nm)) continue;
+      n++;
+      (function(file){
+        var d = document.createElement('div');
+        d.className = 'it';
+        var kb = Math.max(1, Math.round((file.size || 0) / 1024));
+        d.innerHTML = '<div><div class="a">' + file.name + '</div><div class="b">' +
+                      kb + ' KB · tap to run</div></div><span class="tag">RUN</span>';
+        d.onclick = function(){
+          try {
+            var txt = h5gg.readTextFile(file.path || file.name) || '';
+            if (!txt) { alert('Read failed: ' + file.name); return; }
+            closeAll();
+            if (/\.html?$/i.test(file.name)) h5gg.openHTML(txt, file.name);
+            else h5gg.openJS(txt, file.name);
+          } catch(e) { alert('Run failed: ' + e); }
+        };
+        box.appendChild(d);
+      })(f);
+    }
+  }
+
+  function bindPage(){
+    var btn = document.getElementById('btnPage');
+    if (!btn) return;
+    btn.onclick = function(){
+      var ps = document.getElementById('pageSheet');
+      if (ps.className.indexOf('on') >= 0) { closeAll(); return; }
+      closeAll();
+      refreshPageFiles();
+      ps.className = 'sheet on';
+      showScrim(true);
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('#pageSheet [data-page]'), function(el){
+      el.onclick = function(){
+        var k = el.getAttribute('data-page');
+        if (k === 'html') {
+          var h = prompt('Paste HTML source (a fragment is fine)');
+          if (h && h.length) { closeAll(); h5gg.openHTML(h, 'Custom HTML'); }
+        } else if (k === 'js') {
+          var code = document.getElementById('code').value || '';
+          if (!code.length) { alert('Editor is empty'); return; }
+          closeAll();
+          h5gg.openJS(code, 'Editor JS');
+        } else if (k === 'url') {
+          var u = prompt('Enter URL (https://)');
+          if (u && u.length) { closeAll(); h5gg.openURL(u, u); }
+        }
+      };
+    });
+  }
+  bindPage();
   Array.prototype.forEach.call(document.querySelectorAll('[data-close]'), function(el){
     el.onclick = closeAll;
   });

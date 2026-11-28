@@ -948,22 +948,36 @@ public:
                 }
 
                 if (!scratch.empty()) {
+                    // [v11 关键修复] 原实现在遍历 scratch 的同时向它 push_back：
+                    //   新加入的旧地址会被当成"命中"参与下一轮比较，
+                    //   而 oldSlide == hit 时必然自匹配 → vector 无限膨胀 → 卡死 / OOM 崩溃。
+                    // 现改为：命中集合排序后固定不变，匹配结果写入独立容器，
+                    //   并用二分查找把 O(N*M) 的嵌套比较降到 O(N log M)。
+                    sort(scratch.begin(), scratch.end());
+                    scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
+
+                    vector<uint32_t> matched;
+                    if (oldIndex < region->slides.size())
+                        matched.reserve(region->slides.size() - oldIndex);
+
+                    uint64_t window = (uint64_t)range + (uint64_t)len;
                     for (size_t k = oldIndex; k < region->slides.size(); k++) {
                         uint32_t oldSlide = region->slides[k];
-                        for (size_t m = 0; m < scratch.size(); m++) {
-                            uint32_t hit = scratch[m];
-                            int64_t down = (int64_t)hit - (int64_t)range - (int64_t)len;
-                            int64_t up   = (int64_t)hit + (int64_t)range;
-                            if ((int64_t)oldSlide > down && (int64_t)oldSlide < up) {
-                                scratch.push_back(oldSlide);
-                                oldIndex = k + 1;
-                                break;
-                            }
+                        uint64_t lo = (uint64_t)oldSlide > window ? (uint64_t)oldSlide - window : 0;
+                        uint64_t hi = (uint64_t)oldSlide + (uint64_t)range;
+                        vector<uint32_t>::iterator it =
+                            lower_bound(scratch.begin(), scratch.end(), (uint32_t)lo);
+                        if (it != scratch.end() && (uint64_t)(*it) <= hi) {
+                            matched.push_back(oldSlide);
+                            oldIndex = k + 1;
                         }
                     }
 
-                    sort(scratch.begin(), scratch.end());
-                    scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
+                    if (!matched.empty()) {
+                        scratch.insert(scratch.end(), matched.begin(), matched.end());
+                        sort(scratch.begin(), scratch.end());
+                        scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
+                    }
 
                     if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
                     for (size_t m = 0; m < scratch.size(); m++) {

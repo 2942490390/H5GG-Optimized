@@ -1,1 +1,1 @@
-#define H5GG_VERSION 10.0
+#define H5GG_VERSION 11.0

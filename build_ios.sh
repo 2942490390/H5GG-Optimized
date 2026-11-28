@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 10.0.0-studio
+Version: 11.0.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v10 Studio - iOS mod engine. New memory viewer tab (i8/i16/i32/i64/f32/f64/str/u8/u16/u32/u64/hex, step +/-1/2/4/8, jump, hex dump), favorites with aliases and value filtering, multi-select batch edit on search results, long-press address actions, reverse pointer-chain scanner (depth 1-4, offset window, module+offset), redesigned liquid-glass adaptive UI (aurora backdrop + ultra-thin blur + specular), rebuilt script IDE HTML, fixed bridge feedback and Lua console layout, fix nearby-search type propagation, full search types, new/refine/nearby/group search, main-thread-safe dialogs.
+Description: H5GG v11 Studio - iOS mod engine. New memory viewer tab (i8/i16/i32/i64/f32/f64/str/u8/u16/u32/u64/hex, step +/-1/2/4/8, jump, hex dump), favorites with aliases and value filtering, multi-select batch edit on search results, long-press address actions, reverse pointer-chain scanner (depth 1-4, offset window, module+offset), redesigned liquid-glass adaptive UI (aurora backdrop + ultra-thin blur + specular), rebuilt script IDE HTML, fixed bridge feedback and Lua console layout, fix nearby-search type propagation, full search types, new/refine/nearby/group search, main-thread-safe dialogs.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb"
