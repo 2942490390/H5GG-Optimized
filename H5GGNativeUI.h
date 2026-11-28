@@ -1021,6 +1021,31 @@ static dispatch_queue_t H5GGSearchQueue(void)
                 NSDictionary* st = [h5gg luaBridgeStatus];
                 NSInteger n = [st[@"resolved"] integerValue];
                 msg = [NSString stringWithFormat:@"已解析 %ld/12 个函数（来源 %@）", (long)n, st[@"symbolSource"] ?: @"?"];
+                // [v15.5] 函数就绪但还没绑定 lua_State 时自动扫一次：旧版要求用户
+                // 依次点「初始化 → 扫描 → 设置State → 验证」，任一步漏掉就「全不可用」。
+                if ([st[@"state"] isEqualToString:@"0x0"]) {
+                    [self log:@"函数已就绪，自动扫描 lua_State…"];
+                    __weak H5GGBridgeVC* ws0 = self;
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                        int sn = [h5gg luaBridgeScan:8];
+                        NSDictionary* s2 = [h5gg luaBridgeStatus];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            H5GGBridgeVC* ss = ws0; if (!ss) return;
+                            NSArray* list = s2[@"candidateList"] ?: @[];
+                            if (list.count) {
+                                ss.stateField.text = list.firstObject;
+                                BOOL ok2 = [h5gg luaBridgeSetState:list.firstObject];
+                                [ss log:[NSString stringWithFormat:@"自动绑定 lua_State %@ %@",
+                                         list.firstObject, ok2 ? @"✓" : @"✗"]];
+                            } else {
+                                NSString* se = [s2[@"error"] description] ?: @"";
+                                [ss log:[NSString stringWithFormat:@"自动扫描未找到 lua_State（%d）%@",
+                                         sn, se.length ? [NSString stringWithFormat:@" · %@", se] : @""]];
+                            }
+                            [ss refresh];
+                        });
+                    });
+                }
             } else {
                 NSDictionary* st = [h5gg luaBridgeStatus];
                 NSString* e = [st[@"error"] description] ?: @"";

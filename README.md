@@ -8,29 +8,33 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.4.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.5.0-studio`
 
 ## Download
 
-Latest: **[v15.4.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.4.0-studio)**
+Latest: **[v15.5.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.5.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`TrollStore_H5GG_15.4.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/TrollStore_H5GG_15.4.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
+| [`com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_15.5.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/TrollStore_H5GG_15.5.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
 
-MD5 / SHA-256 in `CHECKSUMS-15.4.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.4.md](FIXES-15.4.md)**
+MD5 / SHA-256 in `CHECKSUMS-15.5.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.5.md](FIXES-15.5.md)**
 
-## What's new in v15.4
+## What's new in v15.5
 
-- **Lua bridge crash root cause fixed**: `pcallk` in the built-in profile pointed at `0x1DA59D4`, which disassembles to `ldp x20,x19,[sp],#0x20; ret` — a function *tail*, not an entry. Calling it destroyed the caller's stack frame, corrupting the game's `MainThread` state. The real `lua_pcallk` is `0x2CF217C` (verified by its `LUA_REGISTRYINDEX` branch, `ci->u.c.k/ctx` stores and `luaD_pcall` call). `lua_callk` = `0x2CF20DC`.
-- **`lua_State` layout corrected**: Sky removed upstream's `lu_byte status`, shifting every later member by 8 bytes. `stacksize` lives at **+0x50** (old code read +0x40 = `end_ci`, so healthy states were rejected as "stack size abnormal"). `top` +0x10, `l_G` +0x18, `ci` +0x20, `errorJmp` +0x78.
-- **Per-function machine-code verification**: 5 signatures (gettop 28B, settop 24B, pcallk 32B, tolstring 24B, loadstring 28B + internal `adr`) proven unique across the whole 60MB `__text`. Any address is byte-checked before use; mismatch voids it and shows "⚠ offset stale" instead of crashing.
-- **Runtime self-healing**: when a profile goes stale (RVA shifts after a game update), the bridge re-identifies those functions from their signatures alone. No hardcoded RVA required.
-- **Version detection de-ambiguated**: `containsString:@"0.16"` mis-matched `"sky-0.16.8"` as 0.16.2; now reads the profile's numeric `versionRVA`.
-- **New profile `sky-0.16.8`** (verified against `Sky-iOS-Gold`, 79.8MB, 2026-11-24). `sky-0.16` now maps to 0.16.8.
+- **Signature-offset sign bug fixed — the reason v15.4 reported "2/12 functions"**: a single `entryDelta` field was consumed by two code paths with opposite conventions (`entry + delta` when validating, `hit + delta` when scanning). Measured on 0.16.8, `settop`'s signature starts at entry **+4** and `tolstring`'s at **+0x10**, yet the table said `-4` / `-16`. Only the two zero-offset entries (`gettop`, `pcallk`) could ever pass — exactly the "core 2/7" in the report. Replaced with a one-way `sigOffset` (always ≥ 0).
+- **No more collateral wipe**: a failed `settop` check used to null out `loadstring` / `getglobal` / `type` "by association". Every function is now verified independently and failure only voids itself; the signature scan runs unconditionally and **overrides** any profile RVA when it hits exactly once.
+- **`lua_State` detection rewritten**: v15.4 read `+0x50` as `int stackSize`, but disassembly shows 0.16.8 keeps the upstream 5.2 layout (`top`+0x10, `l_G`+0x18, `ci`+0x20) and `+0x50` is the `twups` **pointer**. Comparing a pointer's low 32 bits against `20..1M` rejected every real state → scan returned 0. New checks use only verified fields: `tt==8`, `ci->func ∈ (0, top]`, `global->l_registry → Table(tt==5)`.
+- **Scan budget 9.6 MB → 1.5 GB**: 1 MB chunked reads plus in-buffer prescan, so the whole heap is covered in about a hundred milliseconds instead of probing 600k addresses one by one.
+- **Auto-scan after init**: no more manual 「初始化 → 扫描 → 设置State → 验证」 sequence; binding happens automatically when a candidate is found.
+- **Never fall back to the UI thread**: if the game's `MainThread` runloop can't be resolved, validation passes on structure instead of calling the host `lua_State` from the wrong thread (the v15.3 crash).
+- **Diagnostics**: `luaBridgeStatus().functions` exposes every resolved address.
+
+Verified against the real 0.16.8 binary (79.8 MB, `__text` 60 MB): all five signatures hit exactly once and the back-computed entries match the profile byte-for-byte.
+
 
 ## What's new in v15.3
 
@@ -273,7 +277,7 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 >
 > ```bash
 > ./build_ios.sh          # build/H5GG.dylib
-> ./build_trollstore.sh   # build/TrollStore_H5GG_15.4.0.tipa (re-signs app + swaps dylib)
+> ./build_trollstore.sh   # build/TrollStore_H5GG_15.5.0.tipa (re-signs app + swaps dylib)
 > ```
 
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
@@ -311,7 +315,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -320,12 +324,12 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.2 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
-| `build/TrollStore_H5GG_15.4.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
+| `build/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_15.5.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~41 MB |
-| `CHECKSUMS-15.4.0.txt` | MD5 / SHA-256 of all four packages |
+| `CHECKSUMS-15.5.0.txt` | MD5 / SHA-256 of all four packages |
 | `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
-| `FIXES-15.4.md` | v15 root-cause write-up for every reported bug |
+| `FIXES-15.5.md` | v15 root-cause write-up for every reported bug |
 
 ---
 
