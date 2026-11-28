@@ -44,6 +44,7 @@
 #include <unordered_set>
 #include <limits>
 #include <pthread.h>
+#include <mutex>
 
 #include "vmtag.h"
 
@@ -96,6 +97,87 @@ typedef struct _addrRange{
     uint64_t start;
     uint64_t end;
 } AddrRange;
+
+// ---------------------------------------------------------------------------
+// 模块表（真实 Mach-O image，而不是 vm region）
+//
+// v11 的指针链与内存页用 getRangesList2（vm region 列表）当模块表，
+// 结果所有区域都叫进程名、基址也是区域起点，用户看到的是
+// "Sky 0x104000000 +0x1F2A4" 这种毫无意义的结果。
+// 这里直接遍历 dyld image，按 __TEXT..__LINKEDIT 的 vmaddr 计算真实区间，
+// 名称取 image 路径最后一段 —— 这就是"动态识别出的模块名"。
+// ---------------------------------------------------------------------------
+struct H5GGImageRange {
+    char     name[160];
+    uint64_t start;      // 最低段起始（含 slide）
+    uint64_t end;        // 最高段结束
+    uint64_t header;     // mach_header 地址（= 模块基址）
+};
+
+static inline void H5GGBasename(const char* path, char* out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!path) return;
+    const char* slash = strrchr(path, '/');
+    const char* n = slash ? slash + 1 : path;
+    size_t i = 0;
+    while (n[i] && i + 1 < cap) { out[i] = n[i]; i++; }
+    out[i] = 0;
+}
+
+// 收集全部已加载 image（最多 maxCount 个），返回实际数量
+static inline int H5GGCollectImages(H5GGImageRange* out, int maxCount)
+{
+    if (!out || maxCount <= 0) return 0;
+    int n = 0;
+    uint32_t total = _dyld_image_count();
+    for (uint32_t i = 0; i < total && n < maxCount; i++) {
+        const struct mach_header_64* hdr =
+            (const struct mach_header_64*)_dyld_get_image_header(i);
+        if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        uint64_t lo = UINT64_MAX, hi = 0;
+
+        const uint8_t* p = (const uint8_t*)(hdr + 1);
+        for (uint32_t c = 0; c < hdr->ncmds; c++) {
+            const struct load_command* lc = (const struct load_command*)p;
+            if (lc->cmdsize < sizeof(struct load_command)) break;
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64* seg = (const struct segment_command_64*)lc;
+                if (seg->vmsize) {
+                    uint64_t s = (uint64_t)seg->vmaddr + (uint64_t)slide;
+                    uint64_t e = s + (uint64_t)seg->vmsize;
+                    if (s < lo) lo = s;
+                    if (e > hi) hi = e;
+                }
+            }
+            p += lc->cmdsize;
+        }
+        if (lo == UINT64_MAX || hi <= lo) continue;
+
+        H5GGImageRange* r = &out[n++];
+        H5GGBasename(_dyld_get_image_name(i), r->name, sizeof(r->name));
+        r->start  = lo;
+        r->end    = hi;
+        r->header = (uint64_t)hdr;
+    }
+    return n;
+}
+
+// 地址所属 image（线性扫描，数量 ~200，UI 每屏 22 行完全够用）
+static inline bool H5GGImageForAddress(uint64_t addr, H5GGImageRange* out)
+{
+    H5GGImageRange imgs[512];
+    int n = H5GGCollectImages(imgs, 512);
+    for (int i = 0; i < n; i++) {
+        if (addr >= imgs[i].start && addr < imgs[i].end) {
+            if (out) *out = imgs[i];
+            return true;
+        }
+    }
+    return false;
+}
 
 // 单条结果：连续内存布局，替代 std::map 节点
 struct JJResultItem {
@@ -333,6 +415,14 @@ class JJMemoryEngine
     struct ProtCacheEntry { uint64_t page; vm_prot_t prot; uint64_t stamp; };
     vector<ProtCacheEntry> protCache;
     uint64_t protStamp;
+
+    // ------------------------------------------------------------------
+    // 递归锁：搜索在串行后台队列，UI 会同时 getResults / readRows / 写值。
+    // v11 最致命的崩溃就是 clearResults 直接 delete engine，而后台扫描还在用，
+    // 以及主线程 getResultsVector 遍历时后台正在改写 result->regions。
+    // 所有会触碰 result / protCache 的公开方法统一加锁。
+    // ------------------------------------------------------------------
+    mutable std::recursive_mutex mtx;
 
     void freeResults()
     {
@@ -589,14 +679,24 @@ public:
 
     ~JJMemoryEngine() { freeResults(); }
 
-    void SetFloatTolerance(float d) { float_tolerance = d; }
+    void SetFloatTolerance(float d) { std::lock_guard<std::recursive_mutex> lk(mtx); float_tolerance = d; }
     void SetRanges(uint64_t mask) { rangeMask = mask; }
     uint64_t GetRanges() const { return rangeMask; }
     bool isResultLimitHit() const { return resultLimitHit; }
 
+    // 切换目标进程：不重建引擎对象（重建会让后台扫描持野指针 → 崩溃），
+    // 只换 task port 并清空结果，整个过程在同一把锁里完成。
+    void SetTask(mach_port_t t)
+    {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
+        task = t;
+        clearResults();
+    }
+
     void JJScanMemory(AddrRange range, const void* target, int type)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         lastNumberType = type;
         resultLimitHit = false;
 
@@ -752,6 +852,7 @@ public:
     void JJScanString(AddrRange range, const void* pat, size_t len, bool caseSensitive)
     {
         if (!pat || len == 0) return;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         lastNumberType = 0;
         resultLimitHit = false;
         if (firstScanDone) ScanAgainString(pat, len, caseSensitive);
@@ -883,125 +984,141 @@ public:
     void JJScanGroup(AddrRange range, const void* pattern, int type, int count)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max || count <= 0) return;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         lastNumberType = type;
         resultLimitHit = false;
         if (firstScanDone) ScanAgainGroup(pattern, type, count);
         else { FirstScanGroup(range, pattern, type, count); firstScanDone = true; }
     }
 
-    // 邻近（联合）搜索：使用可复用 vector 去重，替代每条结果一个 std::map
-    void JJNearBySearch(size_t range, const void* target, int type)
+    // =====================================================================
+    // 邻近搜索（Nearby / 附近筛选）
+    //
+    //  语义：在「当前结果集」的每个地址前后 ±range 字节内，找目标数值。
+    //  正确实现必须是**收窄**：新结果只包含命中的地址，且可以反复执行。
+    //
+    //  v11 的三个 bug（用户反馈"只能临近搜索一次"就是它们造成的）：
+    //   1) 命中集与旧结果混在一起写回，结果集既没真正收窄又不断膨胀；
+    //   2) 当某个窗口被前一个窗口覆盖时直接 continue，对应旧地址被静默丢弃；
+    //   3) 命中为 0 时把结果集清空 → 第二次点「邻近」直接提示"当前列表为空"。
+    //  v12：
+    //   · 旧结果整体搬到 old，新结果写入全新 Result，窗口按地址升序合并只扫一遍；
+    //   · 只保留命中地址（并写入 types = 本次类型，列表即可用正确类型显示）；
+    //   · 若命中为 0，回滚 old（保留原结果），返回 0 让 UI 提示"换个类型/范围再试"。
+    // =====================================================================
+    int JJNearBySearch(size_t range, const void* target, int type)
     {
-        if (type <= 0 || type >= JJ_Search_Type_Max) return;
-        // [修复] 旧版把存活结果的类型写成 lastNumberType（上一轮的类型），
-        // 导致"邻近搜索没有对应搜索类型的数值"——列表按旧类型读取，值全是错的。
-        // 这里以本次调用传入的 type 为准，并同步更新 lastNumberType。
-        lastNumberType = type;
-        int len = JJ_Search_Type_Len[type];
+        if (type <= 0 || type >= JJ_Search_Type_Max) return -1;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
+
+        const int len = JJ_Search_Type_Len[type];
+        if (len <= 0) return -1;
+
+        resultLimitHit = false;
+        // -1 = 当前没有可收窄的结果集（列表为空），调用方据此提示"请先搜索"
+        if (!result || result->count == 0) return -1;
+
+        // 窗口大小对齐到类型宽度，最小 2 字节
+        size_t win = range;
+        if (win < (size_t)len) win = (size_t)len;
+        win = win / (size_t)len * (size_t)len;
+        if (win == 0) win = (size_t)len;
+
+        Result* old = result;
+        Result* next = new Result;      // 候选结果：确认有命中之后才顶上
+        next->count = 0;
+
         size_t newCount = 0;
 
-        range -= range % (size_t)len;
-        range += (size_t)len;
+        // 旧 result_region 只在"确实收窄成功"之后才释放。
+        // 0 命中必须能完整回滚到旧结果集 —— 否则第二次邻近搜索就没有源可用了
+        // （"只能邻近搜索一次"的根因）；同时成功路径也必须真的 free，不能只把指针置空。
+        auto dropRegion = [](result_region* r) {
+            if (!r) return;
+            vector<uint32_t>().swap(r->slides);
+            vector<int8_t>().swap(r->types);
+            delete r;
+        };
 
-        vector<uint32_t> scratch;
-        scratch.reserve(4096);
+        for (size_t i = 0; i < old->regions.size(); i++) {
+            result_region* region = old->regions[i];
+            if (!region) continue;
+            if (resultLimitHit || newCount >= kJJMaxResults) { resultLimitHit = true; break; }
+            if (region->slides.empty()) continue;
 
-        for (size_t i = 0; i < result->regions.size(); i++)
-        {
-            result_region* region = result->regions[i];
-            bool hasType = !region->types.empty();
-            bool needType = hasType || type != lastNumberType;
+            const uint64_t rbase = region->region_base;
+            const uint64_t rsize = region->region_size;
+            vector<uint32_t> slides = region->slides;   // 快照；旧 result 全程保持可回滚
+            sort(slides.begin(), slides.end());
 
-            result_region* newRegion = NULL;
+            result_region* nr = NULL;
             RegionAccessor accessor(task);
-            if (!accessor.open(region->region_base, region->region_size)) {
-                delete region;
-                result->regions[i] = NULL;
-                continue;
-            }
+            if (!accessor.open(rbase, rsize)) continue;
 
-            size_t oldIndex = 0;
-            uint64_t lastPos = 0;
+            uint64_t lastEnd = 0;
+            for (size_t j = 0; j < slides.size(); j++) {
+                uint64_t s = slides[j];
+                uint64_t lo = s > win ? s - win : 0;
+                uint64_t hi = s + win + (uint64_t)len;
+                if (hi > rsize) hi = rsize;
+                lo = lo / (uint64_t)len * (uint64_t)len;      // 与引擎的扫描对齐一致
+                if (lo < lastEnd) lo = lastEnd;                // 合并重叠窗口，避免重复命中
+                if (lo >= hi) continue;
+                lastEnd = hi;
 
-            for (size_t j = 0; j < region->slides.size(); j++)
-            {
-                uint32_t slide = region->slides[j];
-                uint64_t rs = slide > range ? slide - range : 0;
-                uint64_t re = (uint64_t)slide + range;
-                if (re > region->region_size) re = region->region_size;
-                if (lastPos > rs) rs = lastPos;
-                if (rs >= re) continue;
-                lastPos = re;
-
-                scratch.clear();
-                uint64_t pos = rs;
-                while (pos + (uint64_t)len <= re)
-                {
+                uint64_t pos = lo;
+                while (pos + (uint64_t)len <= hi) {
                     size_t available = 0;
                     const uint8_t* p = accessor.data(pos, (size_t)len, &available);
                     if (!p) break;
-                    size_t usable = (size_t)min((uint64_t)available, re - pos);
-                    ScanMatches((uint64_t)p, usable, target, type, scratch,
-                                region->region_base, kJJMaxResults - newCount);
-                    uint64_t step = usable - (usable % (size_t)len);
+                    size_t usable = (size_t)min((uint64_t)available, hi - pos);
+                    if (usable < (size_t)len) break;
+
+                    vector<uint32_t> hits;
+                    ScanMatches((uint64_t)p, usable, target, type, hits,
+                                rbase, kJJMaxResults - newCount);
+                    if (!hits.empty()) {
+                        if (!nr) nr = new result_region(rbase, rsize);
+                        for (size_t k = 0; k < hits.size(); k++)
+                            nr->slides.push_back(hits[k]);
+                        if (nr->slides.size() >= kJJMaxResults) { resultLimitHit = true; break; }
+                    }
+                    uint64_t step = usable - (usable % (uint64_t)len);
                     pos += step > 0 ? step : (uint64_t)len;
                 }
-
-                if (!scratch.empty()) {
-                    // [v11 关键修复] 原实现在遍历 scratch 的同时向它 push_back：
-                    //   新加入的旧地址会被当成"命中"参与下一轮比较，
-                    //   而 oldSlide == hit 时必然自匹配 → vector 无限膨胀 → 卡死 / OOM 崩溃。
-                    // 现改为：命中集合排序后固定不变，匹配结果写入独立容器，
-                    //   并用二分查找把 O(N*M) 的嵌套比较降到 O(N log M)。
-                    sort(scratch.begin(), scratch.end());
-                    scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
-
-                    vector<uint32_t> matched;
-                    if (oldIndex < region->slides.size())
-                        matched.reserve(region->slides.size() - oldIndex);
-
-                    uint64_t window = (uint64_t)range + (uint64_t)len;
-                    for (size_t k = oldIndex; k < region->slides.size(); k++) {
-                        uint32_t oldSlide = region->slides[k];
-                        uint64_t lo = (uint64_t)oldSlide > window ? (uint64_t)oldSlide - window : 0;
-                        uint64_t hi = (uint64_t)oldSlide + (uint64_t)range;
-                        vector<uint32_t>::iterator it =
-                            lower_bound(scratch.begin(), scratch.end(), (uint32_t)lo);
-                        if (it != scratch.end() && (uint64_t)(*it) <= hi) {
-                            matched.push_back(oldSlide);
-                            oldIndex = k + 1;
-                        }
-                    }
-
-                    if (!matched.empty()) {
-                        scratch.insert(scratch.end(), matched.begin(), matched.end());
-                        sort(scratch.begin(), scratch.end());
-                        scratch.erase(unique(scratch.begin(), scratch.end()), scratch.end());
-                    }
-
-                    if (!newRegion) newRegion = new result_region(region->region_base, region->region_size);
-                    for (size_t m = 0; m < scratch.size(); m++) {
-                        newRegion->slides.push_back(scratch[m]);
-                        newRegion->types.push_back((int8_t)type);
-                    }
-                    newCount += scratch.size();
-                    if (newCount >= kJJMaxResults) { resultLimitHit = true; break; }
-                }
+                if (resultLimitHit) break;
             }
 
-            delete region;
-            result->regions[i] = newRegion;
-            if (newRegion) {
-                newRegion->slides.shrink_to_fit();
-                if (needType) newRegion->types.shrink_to_fit();
+            if (nr) {
+                sort(nr->slides.begin(), nr->slides.end());
+                nr->slides.erase(unique(nr->slides.begin(), nr->slides.end()), nr->slides.end());
+                nr->types.assign(nr->slides.size(), (int8_t)type);
+                nr->slides.shrink_to_fit();
+                newCount += nr->slides.size();
+                next->regions.push_back(nr);
             }
-            if (resultLimitHit) break;
+            if (resultLimitHit || newCount >= kJJMaxResults) { resultLimitHit = true; break; }
         }
 
-        result->regions.erase(remove(result->regions.begin(), result->regions.end(), (result_region*)NULL),
-                              result->regions.end());
-        result->regions.shrink_to_fit();
-        result->count = newCount;
+        if (newCount == 0) {
+            // 0 命中：丢弃本轮候选，原结果集原封不动 —— 换类型 / 加大范围可以无限次重试
+            for (size_t i = 0; i < next->regions.size(); i++) dropRegion(next->regions[i]);
+            vector<result_region*>().swap(next->regions);
+            delete next;
+            lastNumberType = 0;
+            return 0;
+        }
+
+        // 收窄成功：此刻才释放旧结果集，并切换到新结果
+        for (size_t i = 0; i < old->regions.size(); i++) dropRegion(old->regions[i]);
+        vector<result_region*>().swap(old->regions);
+        delete old;
+
+        next->count = newCount;
+        next->regions.shrink_to_fit();
+        result = next;
+        lastNumberType = type;
+        return (int)newCount;
     }
 
     bool JJReadMemory(void* buf, uint64_t addr, int type)
@@ -1032,6 +1149,7 @@ public:
     bool JJWriteMemory(void* address, const void* target, int type)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return false;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         size_t len = (size_t)JJ_Search_Type_Len[type];
         uint64_t addr = (uint64_t)address;
 
@@ -1093,6 +1211,7 @@ public:
     int JJWriteAll(const void* target, int type)
     {
         if (type <= 0 || type >= JJ_Search_Type_Max) return 0;
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         size_t len = (size_t)JJ_Search_Type_Len[type];
         int count = 0;
         for (size_t i = 0; i < result->regions.size(); i++) {
@@ -1105,10 +1224,15 @@ public:
         return count;
     }
 
-    size_t getResultsCount() const { return result ? result->count : 0; }
+    size_t getResultsCount() const
+    {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
+        return result ? result->count : 0;
+    }
 
     vector<void*> getResults(size_t count, size_t skip = 0)
     {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         vector<void*> out;
         if (count == 0) return out;
         out.reserve(min(count, result->count));
@@ -1129,6 +1253,7 @@ public:
     // 优化版：返回连续 vector，无红黑树节点分配
     vector<JJResultItem> getResultsVector(int count, int skip = 0)
     {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         vector<JJResultItem> out;
         if (count <= 0) return out;
         out.reserve((size_t)min((size_t)count, result->count));
@@ -1156,6 +1281,7 @@ public:
 
     void getResultAt(size_t index, void** address, int8_t* type)
     {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         *address = NULL; *type = 0;
         size_t i = 0;
         for (size_t r = 0; r < result->regions.size(); r++) {
@@ -1170,6 +1296,7 @@ public:
 
     void clearResults()
     {
+        std::lock_guard<std::recursive_mutex> lk(mtx);
         freeResults();
         result = new Result;
         result->count = 0;

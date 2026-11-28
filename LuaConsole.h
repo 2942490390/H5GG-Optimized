@@ -100,11 +100,13 @@ static UIWindow* gLuaConsoleWindow = nil;
         [self addSubview:self.codeView];
 
         self.outputView = [[UITextView alloc] init];
-        // [v11] 输出区加深底色、提亮正文：原来 0.35 黑 + 62% 白在亮背景上很难读
-        self.outputView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.58];
-        self.outputView.textColor = [H5GGTheme isDark] ? [UIColor colorWithWhite:0.88 alpha:1.0]
-                                                       : [UIColor colorWithWhite:0.16 alpha:1.0];
-        self.outputView.font = [H5GGTheme mono:10 bold:NO];
+        // v12：输出区用与面板一致的实色底（浅色主题下也是浅底深字），
+        // 字号 10 → 11，行距拉开，长输出长时间盯着也不费眼。
+        self.outputView.backgroundColor = [H5GGTheme isDark]
+            ? [UIColor colorWithRed:0.035 green:0.043 blue:0.063 alpha:1.0]
+            : [UIColor colorWithWhite:0.99 alpha:1.0];
+        self.outputView.textColor = [H5GGTheme text];
+        self.outputView.font = [H5GGTheme mono:11 bold:NO];
         self.outputView.editable = NO;
         self.outputView.layer.cornerRadius = 8;
         self.outputView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
@@ -217,16 +219,23 @@ static UIWindow* gLuaConsoleWindow = nil;
     self.historyIndex = self.history.count - 1;
 
     if (self.hostMode) {
-        NSString* err = H5GGLuaConsoleExec(code);
+        NSString* err = nil;
+        @try { err = H5GGLuaConsoleExec(code); }
+        @catch (NSException* e) { err = [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"]; }
         if (err.length) [self appendLine:err isError:YES];
         else [self appendLine:@"宿主 Lua 执行成功" isError:NO];
     } else {
         BOOL ok = NO;
         @try { ok = [h5gg.luaEngine doString:code]; }
         @catch (NSException* e) { [self appendLine:[NSString stringWithFormat:@"异常: %@", e.reason] isError:YES]; return; }
-        NSString* err = [h5gg.luaEngine lastError];
-        if (ok) [self appendLine:(err.length ? err : @"执行成功") isError:NO];
-        else [self appendLine:(err.length ? err : @"执行失败") isError:YES];
+        // [v12] 修复"执行成功却弹出一行红字"：lastError 是上一次失败留下的，
+        // 成功时不能再把它当结果打印出来。
+        if (ok) {
+            [self appendLine:@"执行成功" isError:NO];
+        } else {
+            NSString* err = [h5gg.luaEngine lastError];
+            [self appendLine:(err.length ? err : @"执行失败（无错误信息）") isError:YES];
+        }
     }
 }
 
@@ -291,7 +300,9 @@ NSString* H5GGLuaConsoleExec(NSString* code)
     if (!code.length) return @"代码为空";
     if (!h5gg) return @"H5GG 引擎未初始化";
     if (gLuaConsole && gLuaConsole.hostMode) return [h5gg luaBridgeExec:code] ?: @"";
-    BOOL ok = [h5gg.luaEngine doString:code];
+    BOOL ok = NO;
+    @try { ok = [h5gg.luaEngine doString:code]; }
+    @catch (NSException* e) { return [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"]; }
     if (ok) return @"";
     return [h5gg.luaEngine lastError] ?: @"执行失败";
 }

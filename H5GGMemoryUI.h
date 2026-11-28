@@ -110,6 +110,7 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
 @property (nonatomic, strong) UILabel* sub;
 @property (nonatomic, strong) UILabel* value;
 @property (nonatomic, strong) UIButton* star;
+@property (nonatomic, assign) BOOL twoLineSub;   // 内存页：副标题两行显示多类型数值
 @property (nonatomic, copy) void (^onCheck)(void);
 @property (nonatomic, copy) void (^onStar)(void);
 - (void)setChecked:(BOOL)c;
@@ -154,6 +155,7 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
         [_star addTarget:self action:@selector(starTap) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_star];
 
+        _sub.numberOfLines = 1;
         _check.hidden = YES;   // 默认不显示勾选框（搜索结果页开启）
     }
     return self;
@@ -194,6 +196,14 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
     self.title.textColor = h ? [H5GGTheme warn] : [H5GGTheme text];
 }
 
+- (void)setTwoLineSub:(BOOL)twoLineSub
+{
+    _twoLineSub = twoLineSub;
+    self.sub.numberOfLines = twoLineSub ? 2 : 1;
+    self.sub.font = [H5GGTheme mono:(twoLineSub ? 9.0 : 9.5) bold:NO];
+    [self setNeedsLayout];
+}
+
 - (void)layoutSubviews
 {
     [super layoutSubviews];
@@ -206,9 +216,16 @@ static void H5GGShowHexDump(NSString* title, NSString* text);
     CGFloat starW = 26;
     self.star.frame = CGRectMake(w - starW - 2, (h - 26) / 2, starW, 26);
     CGFloat valueW = MIN(112, w * 0.34);
-    self.value.frame = CGRectMake(w - starW - valueW - 6, 5, valueW, 16);
-    self.title.frame = CGRectMake(x, 4, w - x - starW - valueW - 12, 16);
-    self.sub.frame = CGRectMake(x, 21, w - x - starW - 10, 13);
+    if (self.twoLineSub) {
+        // 内存页布局：第一行 地址 + 主类型数值；第二行整宽显示多类型读数
+        self.title.frame = CGRectMake(x, 3, w - x - starW - valueW - 10, 15);
+        self.value.frame = CGRectMake(w - starW - valueW - 4, 3, valueW, 15);
+        self.sub.frame = CGRectMake(x, 19, w - x - starW - 4, 24);
+    } else {
+        self.value.frame = CGRectMake(w - starW - valueW - 6, 5, valueW, 16);
+        self.title.frame = CGRectMake(x, 4, w - x - starW - valueW - 12, 16);
+        self.sub.frame = CGRectMake(x, 21, w - x - starW - 10, 13);
+    }
 }
 
 @end
@@ -303,15 +320,13 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
 @property (nonatomic, strong) NSMutableArray<H5GGChip*>* typeChips;
 @property (nonatomic, strong) NSMutableArray<H5GGChip*>* stepChips;
 @property (nonatomic, strong) UILabel* infoLabel;
-@property (nonatomic, copy) NSString* type;
+@property (nonatomic, copy) NSString* type;                       // 主类型（决定步进/对齐）
 @property (nonatomic, assign) uint64_t base;
 @property (nonatomic, assign) int step;
+@property (nonatomic, strong) NSMutableArray<NSString*>* selectedTypes;  // [v12] 多选类型（含主类型）
+@property (nonatomic, strong) NSDictionary* valuesByType;         // type -> 22 行数值
 @property (nonatomic, strong) NSArray* primaryValues;
-@property (nonatomic, strong) NSArray* i32Values;
-@property (nonatomic, strong) NSArray* f32Values;
-// [v11] 多类型叠加：主类型用于步进与地址对齐，其余勾选的类型逐行实时读取
-@property (nonatomic, strong) NSMutableArray<NSString*>* extraTypes;
-@property (nonatomic, strong) NSMutableDictionary* extraValues;
+@property (nonatomic, strong) NSTimer* liveTimer;
 @end
 
 @implementation H5GGMemoryVC
@@ -324,8 +339,9 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.base = 0;
     self.typeChips = [NSMutableArray array];
     self.stepChips = [NSMutableArray array];
-    self.extraTypes = [NSMutableArray array];
-    self.extraValues = [NSMutableDictionary dictionary];
+    // [v12] 默认就同时显示 I32 + F32：这是"同一地址不同类型"最常用的组合
+    self.selectedTypes = [NSMutableArray arrayWithObjects:@"I32", @"F32", nil];
+    self.valuesByType = @{};
 
     self.addrField = H5GGFld(@"跳转到地址，如 0x1023BFFC", 30);
     self.addrField.delegate = self;
@@ -349,6 +365,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     [hex addTarget:self action:@selector(showHex) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:hex];
 
+    // 类型 chips：点 = 勾选/取消叠加；长按 = 设为主类型
     NSArray* types = H5GGAllTypes();
     for (NSInteger i = 0; i < (NSInteger)types.count; i++) {
         H5GGChip* c = H5GGMakeChip(types[i], 24);
@@ -371,8 +388,9 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     }
 
     self.infoLabel = H5GGMonoLbl(@"", 9, NO, [H5GGTheme text2]);
-    self.infoLabel.numberOfLines = 1;
+    self.infoLabel.numberOfLines = 2;
     self.infoLabel.adjustsFontSizeToFitWidth = YES;
+    self.infoLabel.minimumScaleFactor = 0.7;
     self.infoLabel.tag = 5;
     [self.view addSubview:self.infoLabel];
 
@@ -381,7 +399,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.table.delegate = self;
     self.table.backgroundColor = [UIColor clearColor];
     self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
-    self.table.rowHeight = 44;
+    self.table.rowHeight = 54;                 // [v12] 两行副标题（多类型读数）
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.table.showsVerticalScrollIndicator = NO;
     [self.view addSubview:self.table];
@@ -391,6 +409,18 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     [self.table addGestureRecognizer:lp];
 
     [self syncChips];
+
+    // [v12] 实时刷新：停在内存页时每秒重读一次当前 22 行，
+    // 游戏里改数值立刻能看到变化；拖动列表时暂停，避免打断手势。
+    __weak H5GGMemoryVC* ws = self;
+    self.liveTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* t) {
+        H5GGMemoryVC* ss = ws;
+        if (!ss || !ss.view.window || ss.view.hidden) return;
+        if (ss.table.isDragging || ss.table.isDecelerating) return;
+        [ss reloadValues];
+        [ss.table reloadData];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.liveTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)viewDidLoad
@@ -399,20 +429,33 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onFavChanged) name:@"H5GGFavoritesChanged" object:nil];
 }
 
-- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)dealloc
+{
+    [self.liveTimer invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
 - (void)onFavChanged { [self.table reloadData]; }
+
+#pragma mark - 类型多选
 
 - (void)syncChips
 {
     NSArray* types = H5GGAllTypes();
     for (NSInteger i = 0; i < (NSInteger)self.typeChips.count; i++) {
         NSString* t = types[i];
-        self.typeChips[i].on = [t isEqualToString:self.type] || [self.extraTypes containsObject:t];
+        H5GGChip* c = self.typeChips[i];
+        BOOL on = [self.selectedTypes containsObject:t];
+        c.on = on;
+        if (on && [t isEqualToString:self.type]) {
+            // 主类型：加一圈青色描边，和"仅叠加"的类型区分开
+            c.layer.borderWidth = 2.0;
+            c.layer.borderColor = [H5GGTheme accent2].CGColor;
+        }
     }
     NSArray* steps = @[@1, @2, @4, @8];
-    for (NSInteger i = 0; i < (NSInteger)self.stepChips.count; i++) {
+    for (NSInteger i = 0; i < (NSInteger)self.stepChips.count; i++)
         self.stepChips[i].on = ([steps[i] intValue] == self.step);
-    }
 }
 
 - (void)typeTap:(H5GGChip*)c
@@ -422,23 +465,26 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     if (i < 0 || i >= (NSInteger)types.count) return;
     NSString* t = types[i];
 
-    // [v11] 多选：点非主类型 = 叠加/取消叠加；点主类型则切换主类型
-    if ([t isEqualToString:self.type]) return;   // 点主类型无操作；长按其他类型可切换主类型
     if ([t isEqualToString:@"HEX"]) {
-        [H5GGNativeToast show:@"HEX 行用「Hex」按钮查看，无法叠加"];
+        [H5GGNativeToast show:@"HEX 请用右上角「Hex」按钮查看"];
         return;
     }
-    if ([self.extraTypes containsObject:t]) {
-        [self.extraTypes removeObject:t];
+    if ([t isEqualToString:self.type]) {
+        [H5GGNativeToast show:[NSString stringWithFormat:@"%@ 已是主类型（长按其他类型可切换）", H5GGTypeDisplay(t)]];
+        return;
+    }
+    if ([self.selectedTypes containsObject:t]) {
+        if (self.selectedTypes.count <= 1) { [H5GGNativeToast show:@"至少保留一种类型"]; return; }
+        [self.selectedTypes removeObject:t];
     } else {
-        if (self.extraTypes.count >= 4) { [H5GGNativeToast show:@"最多叠加 4 种类型"]; return; }
-        [self.extraTypes addObject:t];
+        if (self.selectedTypes.count >= 4) { [H5GGNativeToast show:@"最多同时显示 4 种类型"]; return; }
+        [self.selectedTypes addObject:t];
     }
     [self syncChips];
     [self refresh];
 }
 
-// 长按类型 = 设为主类型（步进/对齐按它计算）
+// 长按 = 设为主类型（步进/对齐按它计算）
 - (void)typeLongPress:(UILongPressGestureRecognizer*)g
 {
     if (g.state != UIGestureRecognizerStateBegan) return;
@@ -447,17 +493,18 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     if (i < 0 || i >= (NSInteger)types.count) return;
     NSString* t = types[i];
     if ([t isEqualToString:@"HEX"]) return;
-    [self.extraTypes removeObject:t];
+
+    [self.selectedTypes removeObject:t];
+    [self.selectedTypes insertObject:t atIndex:0];
     self.type = t;
-    // 步进跟着类型宽度走：i8→1 / i16→2 / i32,f32→4 / i64,f64→8，
-    // 否则选 i64 却按 4 字节步进会读到半个值（截图里 i64 配 ±4 就是这个错位）。
+    // 步进跟着类型宽度走：i8→1 / i16→2 / i32,f32→4 / i64,f64→8
     if ([t hasPrefix:@"I8"] || [t hasPrefix:@"U8"]) self.step = 1;
     else if ([t hasPrefix:@"I16"] || [t hasPrefix:@"U16"]) self.step = 2;
     else if ([t hasPrefix:@"I64"] || [t hasPrefix:@"U64"] || [t hasPrefix:@"F64"]) self.step = 8;
     else self.step = 4;
     [self syncChips];
     [self refresh];
-    [H5GGNativeToast show:[NSString stringWithFormat:@"主类型 → %@", H5GGTypeDisplay(t)]];
+    [H5GGNativeToast show:[NSString stringWithFormat:@"主类型 → %@，步进 %d", H5GGTypeDisplay(t), self.step]];
 }
 
 - (void)stepTap:(H5GGChip*)c
@@ -469,6 +516,8 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     [self syncChips];
     [self refresh];
 }
+
+#pragma mark - 地址
 
 - (void)doJump
 {
@@ -497,45 +546,36 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     H5GGAddrCell* cell = [tv dequeueReusableCellWithIdentifier:cid];
     if (!cell) cell = [[H5GGAddrCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
     cell.check.hidden = YES;
+    cell.twoLineSub = YES;
 
     uint64_t addr = [self addressAtRow:ip.row];
     int64_t delta = (int64_t)addr - (int64_t)self.base;
     BOOL isBase = (delta == 0);
 
     NSString* primary = (ip.row < (NSInteger)self.primaryValues.count) ? self.primaryValues[ip.row] : @"";
-    if ([self.type isEqualToString:@"HEX"]) {
-        cell.value.font = [H5GGTheme mono:9.5 bold:NO];
-        cell.value.text = primary.length ? primary : @"--";
-    } else if ([self.type isEqualToString:@"STR"]) {
-        cell.value.text = primary.length ? primary : @"--";
-        cell.value.font = [H5GGTheme mono:10.5 bold:NO];
-    } else {
-        cell.value.text = primary.length ? primary : @"--";
-        cell.value.font = [H5GGTheme mono:11.5 bold:YES];
-    }
-
+    cell.value.font = [H5GGTheme mono:([self.type isEqualToString:@"STR"] ? 10.0 : 11.5) bold:YES];
+    cell.value.text = primary.length ? primary : @"--";
     cell.title.text = [NSString stringWithFormat:@"%@%@", H5GGShortAddr(addr),
                        isBase ? @"  ◀ 基准" : @""];
 
     NSDictionary* mod = H5GGModuleForAddr(addr);
     NSString* offs = delta == 0 ? @"±0" : [NSString stringWithFormat:@"%@%lld", delta > 0 ? @"+" : @"", (long long)delta];
-    NSMutableString* sub = [NSMutableString stringWithString:offs];
-    if (self.extraTypes.count == 0) {
-        NSString* i32 = (ip.row < (NSInteger)self.i32Values.count) ? self.i32Values[ip.row] : @"";
-        NSString* f32 = (ip.row < (NSInteger)self.f32Values.count) ? self.f32Values[ip.row] : @"";
-        [sub appendFormat:@"  ·  i32 %@  ·  f32 %@", i32.length ? i32 : @"-", f32.length ? f32 : @"-"];
-    } else {
-        for (NSString* t in self.extraTypes) {
-            NSArray* vals = self.extraValues[t];
-            NSString* v = (ip.row < (NSInteger)vals.count) ? vals[ip.row] : @"";
-            [sub appendFormat:@"  ·  %@ %@", H5GGTypeDisplay(t), v.length ? v : @"-"];
-        }
-    }
-    if (mod) [sub appendFormat:@"  ·  %@+%@", mod[@"name"], mod[@"offset"]];
-    cell.sub.text = sub;
+    NSMutableString* line1 = [NSMutableString stringWithString:offs];
+    if (mod) [line1 appendFormat:@"  ·  %@+%@", mod[@"name"], mod[@"offset"]];
 
+    // 多类型读数：同一地址的每一种已选类型各占一段
+    NSMutableString* line2 = [NSMutableString string];
+    for (NSString* t in self.selectedTypes) {
+        NSArray* vals = self.valuesByType[t];
+        NSString* v = (ip.row < (NSInteger)vals.count) ? vals[ip.row] : @"";
+        if (line2.length) [line2 appendString:@"   "];
+        [line2 appendFormat:@"%@ %@", H5GGTypeDisplay(t), v.length ? v : @"-"];
+    }
+
+    cell.sub.text = line2.length ? [NSString stringWithFormat:@"%@\n%@", line1, line2] : line1;
     [cell setHighlightRow:isBase];
     [cell setStarred:[[H5GGAddressBook shared] containsAddress:H5GGAddrStr(addr)]];
+
     __weak H5GGMemoryVC* ws = self;
     cell.onStar = ^{
         H5GGMemoryVC* ss = ws; if (!ss) return;
@@ -586,59 +626,50 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.base = a;
     self.addrField.text = H5GGAddrStr(a);
     if (type.length) {
-        self.type = [type isEqualToString:@"STR"] ? @"STR" : type;
-        [self syncChips];
+        NSString* t = [type isEqualToString:@"STR"] ? @"STR" : type;
+        [self.selectedTypes removeObject:t];
+        [self.selectedTypes insertObject:t atIndex:0];
+        self.type = t;
     }
+    [self syncChips];
     [self refresh];
 }
 
 - (void)reloadValues
 {
+    if (!h5gg) return;
     NSMutableArray* addrs = [NSMutableArray arrayWithCapacity:22];
     for (NSInteger i = 0; i < 22; i++) [addrs addObject:H5GGAddrStr([self addressAtRow:i])];
 
-    if ([self.type isEqualToString:@"HEX"]) {
-        NSMutableArray* vals = [NSMutableArray array];
-        for (NSString* a in addrs) {
-            NSString* dump = [h5gg hexDump:a length:16];
-            NSString* line = [[dump componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-            if (line.length >= 42) [vals addObject:[line substringWithRange:NSMakeRange(16, 26)]];
-            else [vals addObject:@""];
-        }
-        self.primaryValues = vals;
-    } else {
-        self.primaryValues = [h5gg readRows:addrs type:self.type] ?: @[];
+    NSMutableDictionary* vals = [NSMutableDictionary dictionary];
+    for (NSString* t in self.selectedTypes) {
+        vals[t] = [h5gg readRows:addrs type:t] ?: @[];
     }
-    self.i32Values = [h5gg readRows:addrs type:@"I32"] ?: @[];
-    self.f32Values = [h5gg readRows:addrs type:@"F32"] ?: @[];
-
-    // 叠加类型：每种一次批量 readRows，屏内 22 行不会造成额外压力
-    NSMutableDictionary* ev = [NSMutableDictionary dictionary];
-    for (NSString* t in self.extraTypes) {
-        NSArray* vals = [h5gg readRows:addrs type:t];
-        ev[t] = vals ?: @[];
-    }
-    self.extraValues = ev;
+    // 主类型一定是已选类型；防御性补一次
+    if (!vals[self.type]) vals[self.type] = [h5gg readRows:addrs type:self.type] ?: @[];
+    self.valuesByType = vals;
+    self.primaryValues = vals[self.type] ?: @[];
 }
 
 - (void)refresh
 {
     if (!self.base && h5gg) {
-        // 默认落在可执行模块的起始处，避免空白
         NSArray* mods = [h5gg getModuleList];
         if (mods.count) self.base = H5GGParseAddr(mods[0][@"start"]);
         if (!self.base) self.base = 0x100000000ULL;
         self.addrField.text = H5GGAddrStr(self.base);
     }
-    if (h5gg) [self reloadValues];
+    [self reloadValues];
+
     uint64_t base = self.base;
     NSDictionary* mod = H5GGModuleForAddr(base);
-    self.infoLabel.text = [NSString stringWithFormat:@"%@%@  ·  %@%@  ·  步进 %d",
+    NSMutableArray* names = [NSMutableArray array];
+    for (NSString* t in self.selectedTypes) [names addObject:H5GGTypeDisplay(t)];
+    self.infoLabel.text = [NSString stringWithFormat:@"%@%@  ·  步进 %d  ·  实时\n%@",
                            H5GGAddrStr(base),
                            mod ? [NSString stringWithFormat:@"  %@+%@", mod[@"name"], mod[@"offset"]] : @"",
-                           H5GGTypeDisplay(self.type),
-                           self.extraTypes.count ? [NSString stringWithFormat:@" (+%@)", [self.extraTypes componentsJoinedByString:@"/"]] : @"",
-                           self.step];
+                           self.step,
+                           [names componentsJoinedByString:@" / "]];
     [self.table reloadData];
 }
 
@@ -670,10 +701,10 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     for (NSInteger i = 0; i < (NSInteger)self.stepChips.count; i++) {
         self.stepChips[i].frame = CGRectMake(pad + i * (sw + gap), y, sw, 24);
     }
-    y += 28;
+    y += 27;
 
-    self.infoLabel.frame = CGRectMake(pad + 2, y, w - 2 * pad - 4, 13);
-    y += 16;
+    self.infoLabel.frame = CGRectMake(pad + 2, y, w - 2 * pad - 4, 26);
+    y += 28;
 
     CGFloat reserve = H5GGTabReserve(self.view.bounds.size);
     self.table.frame = CGRectMake(pad, y, w - 2 * pad, MAX(60, h - y - reserve));
@@ -1146,14 +1177,15 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     NSDictionary* c = self.chains[ip.row];
-    // [v11] 三段式：模块名 + 基址地址（主标题）／偏移与后续指针（副标题）
+    // [v12] 三段式：动态识别出的模块名 + 模块基址 + 偏移（指针槽相对模块基址）
     UInt64 baseAddr = [c[@"base"] unsignedLongLongValue];
     NSString* modName = [c[@"module"] description] ?: @"?";
     modName = modName.lastPathComponent ?: modName;
-    cell.textLabel.text = [NSString stringWithFormat:@"%@  0x%llX", modName, baseAddr];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@   深度 %@\n%@",
-                                 c[@"moduleOffset"] ? [NSString stringWithFormat:@"+%@", c[@"moduleOffset"]] : @"",
-                                 c[@"depth"] ?: @0, c[@"text"] ?: @""];
+    NSString* modBase = [c[@"moduleBase"] description] ?: @"0x0";
+    NSString* modOff  = [c[@"moduleOffset"] description] ?: @"0x0";
+    cell.textLabel.text = [NSString stringWithFormat:@"%@   基址 %@", modName, modBase];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"+%@   深度 %@   槽位 0x%llX\n%@",
+                                 modOff, c[@"depth"] ?: @0, baseAddr, c[@"text"] ?: @""];
     return cell;
 }
 

@@ -242,6 +242,8 @@ static NSDictionary* H5GGProfileSky79(void)
     H5GG_lua_gettable_t    _gettable;
     H5GG_lua_pop_t         _pop;
     NSMutableArray<NSNumber*>* _candidates;
+    BOOL _symtabDone;          // 符号表只扫一次：重复扫描既慢又是 v11 崩溃来源
+    int  _symtabFound;
 }
 - (BOOL)resolveFunctions;
 - (uint64_t)imageHeaderForIndex:(int)index;
@@ -291,6 +293,8 @@ static NSDictionary* H5GGProfileSky79(void)
     _profile = @"none";
     _symbolSource = @"none";
     _lastError = @"";
+    _symtabDone = NO;
+    _symtabFound = 0;
 }
 
 #pragma mark - Lua 版本
@@ -302,8 +306,9 @@ static NSDictionary* H5GGProfileSky79(void)
     else if ([v containsString:@"5.2"]) _luaVersion = 52;
     else if ([v containsString:@"5.3"]) _luaVersion = 53;
     else _luaVersion = 0;
-    // 版本切换会改变 pcall 的调用约定，重新解析一次
-    if (_gettop || _pcallk || _pcall) [self resolveFunctions];
+    // 版本只影响 pcall 的调用约定（5.1 = 4 参 lua_pcall；5.2+ = 6 参 lua_pcallk），
+    // 在 executeCode 里按版本选择即可。v11 在这里重新 resolveFunctions，
+    // 用户每点一次版本 chip 就重扫一遍全进程符号表 → 卡顿 + 崩溃，v12 移除。
 }
 
 - (NSString*)luaVersion
@@ -356,35 +361,74 @@ static NSDictionary* H5GGProfileSky79(void)
 
 // 前向声明：符号表扫描同样需要校验地址可执行，避免拿到脏地址当函数指针
 static BOOL H5GGIsExecutablePointer(uint64_t addr);
+static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len);
 
-// [v11] Mach-O 符号表扫描
-// dlsym 只能拿到「导出」符号；光遇这类游戏的 Lua 是静态链入的，通常不导出。
-// 但只要二进制没被完全 strip，LC_SYMTAB 的 nlist 里仍保留本地函数名，
-// 直接遍历所有已加载 image 的符号表即可拿到真实地址 —— 这是"无法解析符号"的正解。
+// v11 崩溃根因（真实崩溃日志指向 -[H5GGRunner ensureContainer]，但桥接页"初始化"
+// 还有第二条独立崩溃路径）：LC_SYMTAB 的 symoff / stroff 是**文件偏移**，
+// 只有当该 image 的 __TEXT 从文件 0 偏移、且 __LINKEDIT 连续映射时才等于内存偏移。
+// iOS 的 dyld shared cache 把成百上千个系统库合并映射，hdr + symoff 指向的地址
+// 根本不是符号表 → 读 nlist / strtab 直接 EXC_BAD_ACCESS。
+// 修复：① 跳过 /usr/lib、/System 与自身镜像；② 每段区间先用 mach_vm_region
+// 验证「整段可读」；③ nsyms 上限 + 只比较 "lua_" 前缀；④ 整表只扫一次。
+- (BOOL)imagePathIsSystem:(uint32_t)index
+{
+    const char* path = _dyld_get_image_name(index);
+    if (!path) return YES;
+    if (strncmp(path, "/usr/lib/", 9) == 0) return YES;
+    if (strncmp(path, "/System/", 8) == 0) return YES;
+    if (strncmp(path, "/Developer/", 11) == 0) return YES;
+    if (strstr(path, "/H5GG")) return YES;          // 跳过自身
+    if (strstr(path, "JavaScriptCore")) return YES;
+    if (strstr(path, "WebKit")) return YES;
+    return NO;
+}
+
 - (int)discoverFunctionsViaSymtab
 {
+    // 幂等：同一 profile 下重复调用直接复用上次结果，避免"初始化失败→退回 profile"
+    // 时对全部镜像再扫一遍（v11 既卡顿又崩溃的放大器）。
+    if (_symtabDone) return _symtabFound;
+
     int found = 0;
     uint32_t total = _dyld_image_count();
 
     for (uint32_t i = 0; i < total && found < 14; i++) {
+        if ([self imagePathIsSystem:i]) continue;
         const struct mach_header_64* hdr =
             (const struct mach_header_64*)_dyld_get_image_header(i);
         if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+        if (hdr->filetype != MH_EXECUTE && hdr->filetype != MH_DYLIB) continue;
+        if (hdr->ncmds == 0 || hdr->ncmds > 8192) continue;
+        if (hdr->sizeofcmds == 0 || hdr->sizeofcmds > (16u << 20)) continue;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+
+        // load commands 自身必须可读，否则下面的指针游走就是野指针
+        if (!H5GGIsReadableRange((uint64_t)hdr, sizeof(struct mach_header_64) + hdr->sizeofcmds))
+            continue;
 
         const struct symtab_command* symtab = NULL;
         const uint8_t* cmdPtr = (const uint8_t*)(hdr + 1);
+        const uint8_t* cmdEnd = cmdPtr + hdr->sizeofcmds;
         for (uint32_t c = 0; c < hdr->ncmds; c++) {
+            if (cmdPtr + sizeof(struct load_command) > cmdEnd) break;
             const struct load_command* lc = (const struct load_command*)cmdPtr;
-            if (!lc->cmdsize) break;
+            if (lc->cmdsize < sizeof(struct load_command)) break;
+            if (cmdPtr + lc->cmdsize > cmdEnd) break;
             if (lc->cmd == LC_SYMTAB) { symtab = (const struct symtab_command*)lc; break; }
             cmdPtr += lc->cmdsize;
         }
         if (!symtab || !symtab->nsyms || !symtab->strsize) continue;
+        if (symtab->nsyms > 800000) continue;                 // 防御畸形/超大声符号表
+        if (symtab->symoff < 0x1000 || symtab->stroff < 0x1000) continue;
 
-        const struct nlist_64* syms =
-            (const struct nlist_64*)((const uint8_t*)hdr + symtab->symoff);
-        const char* strtab = (const char*)hdr + symtab->stroff;
+        uint64_t symBytes = (uint64_t)symtab->nsyms * sizeof(struct nlist_64);
+        uint64_t symAddr  = (uint64_t)hdr + symtab->symoff;
+        uint64_t strAddr  = (uint64_t)hdr + symtab->stroff;
+        if (!H5GGIsReadableRange(symAddr, symBytes)) continue;
+        if (!H5GGIsReadableRange(strAddr, symtab->strsize)) continue;
+
+        const struct nlist_64* syms = (const struct nlist_64*)symAddr;
+        const char* strtab = (const char*)strAddr;
 
         for (uint32_t k = 0; k < symtab->nsyms; k++) {
             uint32_t strx = syms[k].n_un.n_strx;
@@ -393,7 +437,8 @@ static BOOL H5GGIsExecutablePointer(uint64_t addr);
             const char* raw = strtab + strx;
             if (raw[0] != '_') continue;
             const char* nm = raw + 1;
-            if (strncmp(nm, "lua", 3) != 0) continue;
+            // 先按前缀过滤，避免对每个符号都做 strcmp
+            if (nm[0] != 'l' || nm[1] != 'u' || nm[2] != 'a' || nm[3] != '_') continue;
 
             uint64_t addr = (uint64_t)syms[k].n_value + (uint64_t)slide;
             if (!H5GGIsExecutablePointer(addr)) continue;
@@ -418,6 +463,8 @@ static BOOL H5GGIsExecutablePointer(uint64_t addr);
 #undef H5GG_SYM
         }
     }
+    _symtabDone = YES;
+    _symtabFound = found;
     if (found > 0) {
         _symbolSource = @"symtab";
         // 只找到 lua_pcall（没有 k）→ 基本可判定是 5.1
@@ -454,8 +501,7 @@ static BOOL H5GGIsExecutablePointer(uint64_t addr);
 // 校验函数指针是否落在可读且可执行的内核区域。
 // 畸形偏移会产生指向随机内存的野指针，直接调用会 EXC_BAD_ACCESS 崩溃；
 // 这里在赋值前拦截，把它降级为「解析失败」而不是让脚本崩溃。
-static BOOL H5GGIsExecutablePointer(uint64_t addr)
-{
+static BOOL H5GGIsExecutablePointer(uint64_t addr){
     if (!addr) return NO;
     mach_vm_address_t region = (mach_vm_address_t)(addr & ~0xFFFULL);
     mach_vm_size_t size = 0;
@@ -467,6 +513,33 @@ static BOOL H5GGIsExecutablePointer(uint64_t addr)
     if (kr != KERN_SUCCESS) return NO;
     // 必须可执行；对 __TEXT 段也要求可读
     return (info.protection & VM_PROT_EXECUTE) && (info.protection & VM_PROT_READ);
+}
+
+// 逐段校验 [addr, addr+len) 全部落在「可读」的 vm region 内。
+// 这是符号表扫描的安全闸门：dyld shared cache 里的 image 用 hdr+symoff 得到的
+// 地址往往没有映射，直接解引用必然 EXC_BAD_ACCESS，先校验再读才不会崩。
+static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len)
+{
+    if (!addr || !len) return NO;
+    uint64_t end = addr + len;
+    if (end < addr) return NO;
+    uint64_t cur = addr & ~0xFFFULL;
+    int guard = 0;
+    while (cur < end && guard++ < 1024) {
+        mach_vm_address_t region = (mach_vm_address_t)cur;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        kern_return_t kr = mach_vm_region(mach_task_self(), &region, &size,
+                                          VM_REGION_BASIC_INFO_64,
+                                          (vm_region_info_t)&info, &count, &object);
+        if (kr != KERN_SUCCESS || size == 0) return NO;
+        if (region > cur) return NO;                    // 中间有未映射的空洞
+        if (!(info.protection & VM_PROT_READ)) return NO;
+        cur = region + size;
+    }
+    return cur >= end;
 }
 
 // 从栈顶安全地取出 Lua 错误信息：先判类型，避免对 number/userdata 误用 tolstring，
@@ -643,23 +716,29 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     mach_port_t port = _port;
     mach_vm_address_t address = 0;
     mach_vm_size_t size = 0;
-    vm_region_basic_info_data_64_t info;
-    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t object = MACH_PORT_NULL;
     uint64_t scanned = 0;
+    uint64_t budget = 600000;             // 探针上限：约 0.3~0.8s，避免冻住主线程
+    uint64_t bytesSeen = 0;
 
     // 扫描可读/可写的数据段区域（跳过 __TEXT 执行段）
-    while (_candidates.count < (NSUInteger)maxStates && scanned < (uint64_t)maxStates * 4096) {
+    while (_candidates.count < (NSUInteger)maxStates && scanned < budget) {
+        // 关键 bug（v11）：count / object 在循环外只初始化一次，
+        // 第一次调用后 count 会被内核改写，后面每次都传错长度 → 只扫到第一个 region。
+        vm_region_basic_info_data_64_t info;
+        memset(&info, 0, sizeof(info));
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+
         kern_return_t kr = mach_vm_region(port, &address, &size,
                                           VM_REGION_BASIC_INFO_64,
                                           (vm_region_info_t)&info, &count, &object);
-        if (kr != KERN_SUCCESS) break;
-        if (size == 0) { address += 0x1000; continue; }
+        if (kr != KERN_SUCCESS || size == 0) break;
+        bytesSeen += size;
 
         BOOL usable = (info.protection & VM_PROT_READ) &&
-                      (info.max_protection & VM_PROT_WRITE);
-        if (usable && size <= (1ULL << 30)) {
-            // 按 16 字节步长抽样（lua_State 8 字节对齐且通常位于分配块起始附近）
+                      (info.protection & VM_PROT_WRITE);
+        // lua_State 只会出现在堆/数据段：1GB 以上的巨型映射（图形缓冲）直接跳过
+        if (usable && size <= (512ULL << 20)) {
             uint64_t step = 0x10;
             for (uint64_t off = 0; off + sizeof(H5GGLuaStateProbe) <= size; off += step) {
                 uint64_t addr = address + off;
@@ -668,13 +747,20 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
                     if (_candidates.count >= (NSUInteger)maxStates) break;
                 }
                 scanned++;
-                if (scanned >= (uint64_t)maxStates * 4096) break;
+                if (scanned >= budget) break;
             }
         }
         address += size;
     }
 
-    _lastError = [_candidates count] ? @"" : @"未发现候选 lua_State（可尝试 setLuaState 手动指定）";
+    if (!_candidates.count) {
+        _lastError = [NSString stringWithFormat:
+            @"未发现候选 lua_State（已扫描 %.0f MB / %llu 个探针）。"
+             "可先「初始化」解析符号，或手动填入 lua_State 地址。",
+            bytesSeen / 1048576.0, (unsigned long long)scanned];
+    } else {
+        _lastError = @"";
+    }
     return (int)_candidates.count;
 }
 
@@ -692,6 +778,11 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 
 - (BOOL)validateCurrentState
 {
+    if (![NSThread isMainThread]) {
+        __block BOOL r = NO;
+        H5GGRunOnMainSync(^{ r = [self validateCurrentState]; }, 4.0);
+        return r;
+    }
     if (!_luaState) { _lastError = @"未设置 lua_State"; return NO; }
     if (!_getglobal || !_luaType || !_settop || !_tolstring) {
         _lastError = @"Lua 函数指针未就绪"; return NO;
@@ -738,8 +829,29 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 
 #pragma mark - 执行
 
+// 同步切主线程执行（带超时）。游戏 Lua 状态是主线程状态，从 WebThread 直接调用
+// 会和正在跑帧逻辑的主线程抢同一个 lua_State → 栈错乱 / 崩溃。
+// 这里用带超时的信号量：即使主线程正阻塞在同步 JS 调用里，也只返回错误，不死锁。
+static BOOL H5GGRunOnMainSync(dispatch_block_t block, NSTimeInterval timeout)
+{
+    if (!block) return NO;
+    if ([NSThread isMainThread]) { block(); return YES; }
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        block();
+        dispatch_semaphore_signal(sem);
+    });
+    return dispatch_semaphore_wait(sem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) == 0;
+}
+
 - (NSString*)executeCode:(NSString*)code
 {
+    if (![NSThread isMainThread]) {
+        __block NSString* r = @"执行超时：主线程无响应（脚本可能阻塞在同步 JS 调用中）";
+        H5GGRunOnMainSync(^{ r = [self executeCode:code]; }, 4.0);
+        return r;
+    }
     NSString* safeCode = H5GGSanitizeCode(code);
     if (!safeCode) return @"代码为空或类型无效（需非空字符串，且长度 < 1MB）";
     if (!_luaState) return @"未设置 lua_State（先 luaBridgeScan / luaBridgeSetState）";
@@ -753,6 +865,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     void* L = (void*)(uintptr_t)_luaState;
     __block int oldTop = 0;
     NSString* error = @"";
+    @synchronized (self) {
     @try {
         oldTop = _gettop(L);
         // 复刻反汇编 ExecuteLuaProgram：loadstring → pcall → 取错 → 恢复栈
@@ -760,8 +873,9 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
         if (st != 0) {
             error = H5GGSafeLuaError(L, _tolstring, _luaType, @"loadstring 编译失败");
         } else {
-            if (_pcallk) st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
-            else        st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
+            if (_luaVersion == 51 && _pcall)      st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
+            else if (_pcallk)                     st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
+            else                                  st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
             if (st != 0) {
                 error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 执行失败");
             }
@@ -773,6 +887,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     @finally {
         // 关键：无论成功/失败/异常都恢复栈，避免污染宿主 Lua 状态（反汇编同样处理）
         if (oldTop > 0 && _settop) _settop(L, oldTop);
+    }
     }
     return error;
 }
@@ -787,6 +902,12 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 
 - (id)getGlobal:(NSString*)name
 {
+    if (![NSThread isMainThread]) {
+        __block id r = [NSNull null];
+        NSString* n = [name isKindOfClass:NSString.class] ? name : @"";
+        H5GGRunOnMainSync(^{ r = [self getGlobal:n]; }, 4.0);
+        return r ?: [NSNull null];
+    }
     NSString* safeName = H5GGSafeString(name);
     if (!safeName || !safeName.length) return [NSNull null];
     if (!_luaState || !_gettop || !_getglobal || !_luaType || !_settop) return [NSNull null];
@@ -818,6 +939,14 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
 
 - (NSString*)callFunction:(NSString*)name args:(NSArray*)args
 {
+    if (![NSThread isMainThread]) {
+        // 同上：宿主 Lua 只能在主线程调用
+        __block NSString* r = @"调用超时：主线程无响应";
+        NSArray* a = [args isKindOfClass:NSArray.class] ? args : @[];
+        NSString* n = [name isKindOfClass:NSString.class] ? name : @"";
+        H5GGRunOnMainSync(^{ r = [self callFunction:n args:a]; }, 4.0);
+        return r;
+    }
     NSString* safeName = H5GGSafeString(name);
     if (!safeName || !safeName.length) return @"函数名无效（需非空字符串）";
     if (!_luaState || !_gettop || !_getglobal || (!_pcallk && !_pcall) || !_settop || !_tolstring) {
@@ -832,6 +961,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     void* L = (void*)(uintptr_t)_luaState;
     __block int oldTop = 0;
     NSString* error = @"";
+    @synchronized (self) {
     @try {
         oldTop = _gettop(L);
         _getglobal(L, safeName.UTF8String);
@@ -848,8 +978,10 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
                     if (_pushnil) { _pushnil(L); argc++; } // NSNull / 其他类型 → nil
                 }
             }
-            int st = _pcallk ? _pcallk(L, argc, 0, 0, NULL, NULL)
-                             : _pcall(L, argc, 0, 0);
+            int st;
+            if (_luaVersion == 51 && _pcall) st = _pcall(L, argc, 0, 0);
+            else if (_pcallk)                st = _pcallk(L, argc, 0, 0, NULL, NULL);
+            else                             st = _pcall(L, argc, 0, 0);
             if (st != 0) error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 调用失败");
         }
     }
@@ -858,6 +990,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     }
     @finally {
         if (oldTop > 0 && _settop) _settop(L, oldTop);
+    }
     }
     return error;
 }

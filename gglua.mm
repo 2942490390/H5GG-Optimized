@@ -504,8 +504,8 @@ static NSString* GGJSEscape(NSString* s)
     GG_CONST("REGION_BAD", GG_REGION_BAD);
     GG_CONST("REGION_ALL", 0x7fffffff);
 
-    lua_pushinteger(L, 7900);  lua_setfield(L, -2, "BUILD");
-    lua_pushstring(L, "10.0.0-studio"); lua_setfield(L, -2, "VERSION");
+    lua_pushinteger(L, 12000); lua_setfield(L, -2, "BUILD");
+    lua_pushstring(L, H5GG_VERSION_STR); lua_setfield(L, -2, "VERSION");
     // [v11] gg.VERSION 是字符串常量，脚本里常见的 gg.version() 会因为取到 nil 而报
     // "attempt to call a nil value (field 'version')"；补一个同名函数兼容两种写法。
     GG_REG("version", gg_version);
@@ -818,7 +818,7 @@ static int gg_refineAddress(lua_State* L)
 
 static int gg_version(lua_State* L)
 {
-    lua_pushstring(L, "10.0.0-studio");
+    lua_pushstring(L, H5GG_VERSION_STR);
     return 1;
 }
 

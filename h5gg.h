@@ -158,8 +158,13 @@ JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString
 
 @end
 
-@interface h5ggEngine : NSObject <h5ggJSExport>
-@property JJMemoryEngine* engine;
+// H5GGNativeToast 定义在 H5GGUIBase.h（本文件之后 include），
+// 这里用一个极小的转发类解耦头文件顺序，避免"unknown receiver"。
+@interface H5GGToastProxy : NSObject
++ (void)show:(NSString*)text;
+@end
+
+@interface h5ggEngine : NSObject <h5ggJSExport>@property JJMemoryEngine* engine;
 @property NSString* lastSearchType;
 @property BOOL firstSearchDone;
 @property pid_t targetpid;
@@ -311,6 +316,8 @@ static volatile int gH5GGPtrScanCancel = 0;
     
     self.targetpid = 0;
     self.targetport = MACH_PORT_NULL;
+    // 取消仍在跑的指针链扫描，再清空结果
+    [self cancelPointerScan];
     [self clearResults];
     
     task_port_t _target_task=0;
@@ -319,7 +326,10 @@ static volatile int gH5GGPtrScanCancel = 0;
     if(ret==KERN_SUCCESS) {
         self.targetpid = pid;
         self.targetport = _target_task;
-        if (self.engine) self.engine->SetFloatTolerance(self.globalFloatTolerance);
+        if (self.engine) {
+            self.engine->SetTask(_target_task);
+            self.engine->SetFloatTolerance(self.globalFloatTolerance);
+        }
         return YES;
     }
     
@@ -344,11 +354,11 @@ static volatile int gH5GGPtrScanCancel = 0;
 }
 
 -(void)clearResults {
+    // 关键：不要 delete / new 引擎对象 —— 后台扫描线程可能正持有它，
+    // 这是 v11 "搜索时偶发 EXC_BAD_ACCESS / 卡死" 的根因。
+    // 引擎内部用递归锁保护结果集，这里只清空数据。
     self.firstSearchDone = FALSE;
-    if(self.engine) delete self.engine;
-    self.engine = new JJMemoryEngine(self.targetport);
-    // 重建引擎后恢复用户设置的浮点容差（否则每次清空都会归零）
-    if (self.engine) self.engine->SetFloatTolerance(self.globalFloatTolerance);
+    if (self.engine) self.engine->clearResults();
 }
 
 -(long)getResultsCount {
@@ -762,8 +772,6 @@ static volatile int gH5GGPtrScanCancel = 0;
 
 -(void)searchNearby:(NSString*)value param2:(NSString*)type param3:(NSString*)range
 {
-    NSLog(@"searchNearby=%@:%@ [%@]", type, value, range);
-    
     if(!([value length] && [type length] && [range length])) {
         H5GGAlert(Localized(@"邻近搜索:参数有误"));
         return;
@@ -777,10 +785,7 @@ static volatile int gH5GGPtrScanCancel = 0;
     UInt8 valuebuf[8*2];
     
     int jjtype = [self parseSearchValue:valuebuf from:value byType:type];
-    if(!jjtype) {
-        //H5GGAlert(@"邻近搜索:类型格式错误!");
-        return;
-    }
+    if(!jjtype) return;
     
     char* pvaluerr=NULL;
     size_t searchRange = strtoul([range UTF8String], &pvaluerr, 16);
@@ -796,19 +801,32 @@ static volatile int gH5GGPtrScanCancel = 0;
     }
     
     if(self.engine->getResultsCount()==0) {
-        H5GGAlert(Localized(@"邻近搜索错误: 当前列表为空, 请清除后再重新开始搜索"));
+        H5GGAlert(Localized(@"当前列表为空：请先搜索，或点「清空」重新开始"));
         return;
     }
     
+    int found = -1;
     try {
-        
-        self.engine->JJNearBySearch(searchRange, valuebuf, jjtype);
-        
+        found = self.engine->JJNearBySearch(searchRange, valuebuf, jjtype);
     } catch(std::bad_alloc) {
         H5GGAlert(Localized(@"错误:内存不足!"));
+        return;
+    } catch(...) {
+        H5GGAlert(Localized(@"邻近搜索:扫描异常"));
+        return;
     }
 
-    self.lastSearchType = type;
+    if (found > 0) {
+        // 命中集合已经是"本次类型"的地址，列表按该类型显示
+        self.lastSearchType = type;
+        [H5GGToastProxy show:[NSString stringWithFormat:@"邻近搜索命中 %d 条", found]];
+    } else if (found == 0) {
+        // 0 命中时引擎已回滚到原结果集，用户可以换类型 / 加大范围再试
+        H5GGAlert(Localized(@"附近没有该数值。已保留原结果，可换类型或加大范围再试。"));
+    } else {
+        // -1：没有可收窄的结果集 / 类型非法（防御分支，正常流程到不了这里）
+        H5GGAlert(Localized(@"当前列表为空：请先搜索，或点「清空」重新开始"));
+    }
 }
 
 -(NSString*)getValue:(NSString*)address param2:(NSString*)type
@@ -1117,11 +1135,11 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
     H5GGLuaBridge* b = [self hostLuaBridge];
     if (profile.length == 0) profile = @"auto";
     if ([profile isEqualToString:@"auto"]) {
-        // [v11] 先走"纯符号"路径：dlsym + Mach-O 符号表（不依赖任何版本偏移），
-        // 失败再退回内置 sky-7.9 偏移 profile。
-        BOOL ok = [b useProfile:@"generic"];
-        if (!ok) ok = [b useProfile:@"sky-7.9"];
-        return ok;
+        // 只用「符号发现」路径（dlsym + LC_SYMTAB），绝不套用其他游戏的偏移。
+        // v11 在 generic 失败后会自动退回内置 sky-7.9 偏移，那些偏移属于另一个
+        // 游戏版本，解析出来的地址是随机函数 → 调用 lua_gettop 直接跳飞，
+        // 表现就是"桥接页一点初始化就崩溃"。v12 移除该兜底，失败就如实返回 NO。
+        return [b useProfile:@"generic"];
     }
     return [b useProfile:profile];
 }
@@ -1362,6 +1380,30 @@ static id H5GGRunnerShared(void)
 
 -(NSArray*)getModuleList
 {
+    // v12：优先返回真实 Mach-O image（名称/基址/区间都准确），
+    // 远端进程（未注入）没有 dyld 信息时才退回 vm region 列表。
+    if (self.targetpid == getpid() || self.targetpid == 0) {
+        H5GGImageRange imgs[512];
+        int n = H5GGCollectImages(imgs, 512);
+        if (n > 0) {
+            NSMutableArray* out = [NSMutableArray arrayWithCapacity:n];
+            for (int i = 0; i < n; i++) {
+                [out addObject:@{
+                    @"name": [NSString stringWithUTF8String:imgs[i].name] ?: @"?",
+                    @"path": [NSString stringWithUTF8String:imgs[i].name] ?: @"?",
+                    @"start": [NSString stringWithFormat:@"0x%llX", imgs[i].start],
+                    @"end":   [NSString stringWithFormat:@"0x%llX", imgs[i].end],
+                    @"base":  [NSString stringWithFormat:@"0x%llX", imgs[i].header],
+                }];
+            }
+            // 按起始地址排序，便于界面稳定显示
+            return [out sortedArrayUsingComparator:^NSComparisonResult(NSDictionary* a, NSDictionary* b) {
+                unsigned long long sa = strtoull([a[@"start"] UTF8String], NULL, 16);
+                unsigned long long sb = strtoull([b[@"start"] UTF8String], NULL, 16);
+                return sa < sb ? NSOrderedAscending : (sa > sb ? NSOrderedDescending : NSOrderedSame);
+            }];
+        }
+    }
     if (!self.targetpid) return @[];
     return getRangesList2(self.targetpid, self.targetport, nil) ?: @[];
 }
@@ -1376,10 +1418,11 @@ static id H5GGRunnerShared(void)
         UInt64 e = strtoull([m[@"end"] UTF8String], NULL, 16);
         if (addr >= s && addr < e) {
             NSString* full = [m[@"name"] description] ?: @"?";
+            UInt64 base = m[@"base"] ? strtoull([m[@"base"] UTF8String], NULL, 16) : s;
             return @{ @"name": full.lastPathComponent ?: full,
                       @"path": full,
-                      @"base": m[@"start"] ?: @"0x0",
-                      @"offset": [NSString stringWithFormat:@"0x%llX", addr - s]
+                      @"base": [NSString stringWithFormat:@"0x%llX", base],
+                      @"offset": [NSString stringWithFormat:@"0x%llX", addr - base]
                       };
         }
     }
@@ -1412,13 +1455,26 @@ static id H5GGRunnerShared(void)
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            NSArray* modules = getRangesList2(pid, port, nil) ?: @[];
+            // 模块表：优先 dyld image（名称/基址准确），远端进程退回 region 列表
             NSMutableArray* mods = [NSMutableArray array];
-            for (NSDictionary* m in modules) {
-                UInt64 s = strtoull([m[@"start"] UTF8String], NULL, 16);
-                UInt64 e = strtoull([m[@"end"] UTF8String], NULL, 16);
-                if (e > s) [mods addObject:@{@"name": ([m[@"name"] description] ?: @"?").lastPathComponent,
-                                             @"start": @(s), @"end": @(e)}];
+            if (pid == getpid()) {
+                H5GGImageRange imgs[512];
+                int n = H5GGCollectImages(imgs, 512);
+                for (int i = 0; i < n; i++) {
+                    [mods addObject:@{ @"name": [NSString stringWithUTF8String:imgs[i].name] ?: @"?",
+                                       @"start": @(imgs[i].start),
+                                       @"end": @(imgs[i].end),
+                                       @"base": @(imgs[i].header) }];
+                }
+            }
+            if (!mods.count) {
+                NSArray* modules = getRangesList2(pid, port, nil) ?: @[];
+                for (NSDictionary* m in modules) {
+                    UInt64 s = strtoull([m[@"start"] UTF8String], NULL, 16);
+                    UInt64 e = strtoull([m[@"end"] UTF8String], NULL, 16);
+                    if (e > s) [mods addObject:@{@"name": ([m[@"name"] description] ?: @"?").lastPathComponent,
+                                                 @"start": @(s), @"end": @(e), @"base": @(s)}];
+                }
             }
 
             JJPointerScanner scanner(port);
@@ -1495,16 +1551,17 @@ static id H5GGRunnerShared(void)
                         levelIdx--;
                     }
 
-                    // [v11] 结果格式改为「模块名 + 基址地址 + 偏移」三段式：
-                    //   UnityFramework  0x104ABC000  +0x1F2A4  →  0x104ABD0A0 +0x10  →  target
-                    // 模块名动态识别（取 image 短名），基址是静态指针所在地址，偏移是相对模块基址的值。
+                    // [v12] 结果格式：动态模块名 + 模块基址 + 偏移（三段式）
+                    //   UnityFramework  基址 0x104ABC000  +0x1F2A4
+                    //   链：+0x1F2A4 → 0x104ABD0A0 +0x10 → 0x16F2A3B40
                     NSString* modFull = [mod[@"name"] description] ?: @"?";
                     NSString* modName = modFull.lastPathComponent ?: modFull;
                     UInt64 modStart = [mod[@"start"] unsignedLongLongValue];
+                    UInt64 modBase  = mod[@"base"] ? [mod[@"base"] unsignedLongLongValue] : modStart;
                     UInt64 firstWhere = [hops[0][@"where"] unsignedLongLongValue];
 
                     NSMutableString* text = [NSMutableString string];
-                    [text appendFormat:@"+0x%llX", firstWhere - modStart];
+                    [text appendFormat:@"+0x%llX", firstWhere - modBase];
                     for (NSInteger i = 1; i < (NSInteger)hops.count; i++) {
                         UInt64 w = [hops[i][@"where"] unsignedLongLongValue];
                         long long off = [hops[i][@"offset"] longLongValue];
@@ -1515,9 +1572,9 @@ static id H5GGRunnerShared(void)
                     [chains addObject:@{ @"depth": @(hops.count),
                                          @"text": text,
                                          @"base": n[@"where"],
-                                         @"module": mod[@"name"],
-                                         @"moduleOffset": [NSString stringWithFormat:@"0x%llX",
-                                                           where - [mod[@"start"] unsignedLongLongValue]],
+                                         @"module": modName ?: @"?",
+                                         @"moduleBase": [NSString stringWithFormat:@"0x%llX", modBase],
+                                         @"moduleOffset": [NSString stringWithFormat:@"0x%llX", where - modBase],
                                          @"hops": hops }];
                 }
             }
