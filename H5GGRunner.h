@@ -1,26 +1,24 @@
 //
 //  H5GGRunner.h
-//  H5GG v11 — 原版 HTML / JS 运行时
+//  H5GG v12 — 原版 HTML / JS 运行时
 //
-//  背景：v10 把内置菜单换成了 H5GG Studio，导致「浏览文件 / 运行 HTML / 运行 JS /
-//  运行在线链接」这套原版能力丢失。这里用一个独立的 WebView 运行器补回来：
+//  v11 的两个致命问题（已在 v12 修复）：
+//   1) JS 里调用 h5gg.openHTML() 时，代码运行在 WebKit 的 WebThread 上。
+//      v11 直接在该线程 alloc UIView / addSubview / 创建 UIWebView，
+//      UIKit 断言 "These UI changes are not supported off the main thread"
+//      并抛异常 → 整个 App 崩溃（崩溃栈顶部就是 -[H5GGRunner ensureContainer]）。
+//      v12 所有 UIKit / UIWebView 访问都在主线程，公开入口统一 marshal。
+//   2) close 里 stopLoading 之后仍可能收到回调，且 ctx[@"window"][@"h5gg"] = nil
+//      在 h5gg 为 nil 时会写入非法值。v12 用一个 _closing 闸门 + 判空 +
+//      先摘视图后断桥的顺序，彻底断开 JS 堆与 OC 的强引用，避免泄漏与野回调。
 //
-//    · 运行 HTML：内置 UIWebView + JSContext 注入 `h5gg`，与原版 index.html 完全兼容
-//    · 运行 JS  ：在空白页里执行任意脚本，可直接调用 h5gg.*
-//    · 运行 URL ：加载在线页面（同一套注入）
-//    · 运行后整窗替换：容器铺满整个悬浮面板（含 Tab 栏区域），只留一个返回胶囊
-//    · 返回入口：① 左上角「返回」胶囊 ② 长按悬浮图标（FloatButton）
-//
-//  内存泄漏与规避（这是上一版最容易踩的坑）：
-//    1) JSContext 是 JS 堆的根：页面里的 `window.h5gg` 会强引用 OC 引擎对象，
-//       页面里的闭包/定时器也挂在 ctx 上。只 removeFromSuperview 不会释放 JS 堆。
-//       → close 时先 `ctx[@"h5gg"] = nil` 断开桥接，再 loadHTMLString:@"" 清页面，
-//         最后置空 ctx。
-//    2) UIWebView 的 delegate 是 assign（不持有），但定时器/NSTimer、通知中心
-//       会持有 self。→ 关闭时 invalidate 所有 timer、removeObserver。
-//    3) `webView.delegate = nil` 必须在 stopLoading 之后，否则回调仍会进来。
-//    4) 运行器是单例复用：反复创建 UIWebView 会累积 WebThread 与进程内缓存，
-//       复用同一个实例避免内存曲线随打开次数上涨。
+//  内存泄漏规避：
+//    · JSContext 是 JS 堆的根，页面里的 window.h5gg 强引用 OC 引擎对象；
+//      关闭时先置 nil 断开桥接，再 loadHTMLString 空白页，最后释放 ctx。
+//    · UIWebView.delegate 是 assign，但 NSTimer / 通知中心会持有 self：
+//      关闭时 invalidate / removeObserver。
+//    · 容器复用：反复 alloc UIWebView 会累积 WebThread 与进程缓存，
+//      因此 run 系列只重建内容，不重建容器。
 //
 
 #ifndef H5GGRunner_h
@@ -34,23 +32,30 @@ extern h5ggEngine* h5gg;
 
 @class H5GGRunner;
 
+@protocol H5GGRunnerDelegate <NSObject>
+@optional
+- (void)runnerDidOpenPage:(NSString*)title;
+- (void)runnerDidClose;
+@end
+
 @interface H5GGRunner : NSObject <UIWebViewDelegate>
 
 @property (nonatomic, strong) UIView* container;      // 全屏覆盖层（含返回胶囊）
 @property (nonatomic, strong) UIWebView* webView;
 @property (nonatomic, strong) JSContext* ctx;
 @property (nonatomic, copy) NSString* pageTitle;
-@property (nonatomic, assign) BOOL active;
-@property (nonatomic, copy) NSString* pendingJS;   // 等 didFinishLoad 再执行，避免页面没就绪
+@property (nonatomic, assign, readonly, getter=isActive) BOOL active;
+@property (nonatomic, copy) NSString* pendingJS;      // 等 didFinishLoad 再执行
+@property (nonatomic, weak) id<H5GGRunnerDelegate> delegate;
 
 + (instancetype)shared;
 
-// 三种运行方式
+// 三种运行方式（任意线程安全，内部切主线程）
 - (void)runHTML:(NSString*)html title:(NSString*)title;
 - (void)runJavaScript:(NSString*)code title:(NSString*)title;
 - (void)runURL:(NSString*)url title:(NSString*)title;
 
-// 在已打开的页面里继续执行 JS（返回结果字符串）
+// 在已打开的页面里继续执行 JS（仅主线程；非主线程返回空串，避免死锁）
 - (NSString*)evalJS:(NSString*)code;
 
 - (void)close;
@@ -61,6 +66,8 @@ extern h5ggEngine* h5gg;
 {
     UILabel* _titleLabel;
     BOOL _didInject;
+    BOOL _closing;
+    NSTimer* _injectTimer;
 }
 
 + (instancetype)shared
@@ -80,23 +87,105 @@ extern h5ggEngine* h5gg;
     return self;
 }
 
-- (void)onCloseNotify:(NSNotification*)n { [self close]; }
+- (void)onCloseNotify:(NSNotification*)n
+{
+    // 通知可能来自任意线程（长按手势在主线程，但保持防御）
+    if ([NSThread isMainThread]) [self performClose];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self performClose]; });
+}
 
-#pragma mark - 打开
+- (BOOL)isActive { return self.container.superview != nil; }
+
+#pragma mark - 打开（全部主线程）
+
+- (void)runHTML:(NSString*)html title:(NSString*)title
+{
+    NSString* h = [html isKindOfClass:NSString.class] ? [html copy] : @"";
+    NSString* t = [title isKindOfClass:NSString.class] ? [title copy] : @"HTML";
+    if ([NSThread isMainThread]) [self _runHTML:h title:t];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self _runHTML:h title:t]; });
+}
+
+- (void)runURL:(NSString*)url title:(NSString*)title
+{
+    NSString* u = [url isKindOfClass:NSString.class] ? [url copy] : @"";
+    NSString* t = [title isKindOfClass:NSString.class] ? [title copy] : u;
+    if ([NSThread isMainThread]) [self _runURL:u title:t];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self _runURL:u title:t]; });
+}
+
+- (void)runJavaScript:(NSString*)code title:(NSString*)title
+{
+    NSString* c = [code isKindOfClass:NSString.class] ? [code copy] : @"";
+    NSString* t = [title isKindOfClass:NSString.class] ? [title copy] : @"JavaScript";
+    if ([NSThread isMainThread]) [self _runJavaScript:c title:t];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self _runJavaScript:c title:t]; });
+}
 
 - (void)ensureContainer
 {
+    // 只在主线程调用
+    if (![NSThread isMainThread]) return;
     if (self.container && self.container.superview) return;
 
     UIWindow* host = H5GGAlertHostWindow();
     if (!host) return;
 
-    self.container = [[UIView alloc] initWithFrame:host.bounds];
-    self.container.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
-    self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    if (!self.container) {
+        self.container = [[UIView alloc] initWithFrame:host.bounds];
+        self.container.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
+        self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.container.clipsToBounds = YES;
+
+        // 返回胶囊：始终浮在最上层，避免被网页内容盖住
+        UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
+        back.frame = CGRectMake(10, 10, 96, 30);
+        back.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+        back.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
+        [back setTitle:@"← H5GG" forState:UIControlStateNormal];
+        [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        back.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+        back.layer.cornerRadius = 15;
+        back.layer.borderWidth = 0.7;
+        back.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        back.tag = 9001;
+        [back addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+        [self.container addSubview:back];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(114, 10, host.bounds.size.width - 174, 30)];
+        _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
+        _titleLabel.font = [UIFont systemFontOfSize:10];
+        _titleLabel.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
+        _titleLabel.textAlignment = NSTextAlignmentRight;
+        _titleLabel.tag = 9002;
+        [self.container addSubview:_titleLabel];
+
+        // 右上角关闭：HTML 页面经常自绘全屏热区，只有一个左上角胶囊不一定点得到
+        UIButton* x = [UIButton buttonWithType:UIButtonTypeCustom];
+        x.frame = CGRectMake(host.bounds.size.width - 40, 10, 30, 30);
+        x.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        x.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
+        [x setTitle:@"✕" forState:UIControlStateNormal];
+        [x setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        x.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        x.layer.cornerRadius = 15;
+        x.layer.borderWidth = 0.7;
+        x.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        x.tag = 9003;
+        [x addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+        [self.container addSubview:x];
+
+        // 长按整页 2.5s 也可返回（防止网页吞掉触摸时出不来）
+        UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pageLongPress:)];
+        lp.minimumPressDuration = 2.5;
+        lp.cancelsTouchesInView = NO;
+        [self.container addGestureRecognizer:lp];
+    }
+
+    self.container.frame = host.bounds;
 
     if (!self.webView) {
-        self.webView = [[UIWebView alloc] initWithFrame:CGRectZero];
+        self.webView = [[UIWebView alloc] initWithFrame:self.container.bounds];
         self.webView.delegate = self;
         self.webView.backgroundColor = [UIColor colorWithWhite:0.02 alpha:1.0];
         self.webView.opaque = NO;
@@ -106,40 +195,11 @@ extern h5ggEngine* h5gg;
     }
     self.webView.frame = self.container.bounds;
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.container addSubview:self.webView];
-
-    // 返回胶囊：始终浮在最上层，避免被网页内容盖住
-    UIButton* back = [UIButton buttonWithType:UIButtonTypeCustom];
-    back.frame = CGRectMake(10, 10, 96, 30);
-    back.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    back.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
-    [back setTitle:@"← H5GG" forState:UIControlStateNormal];
-    [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    back.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-    back.layer.cornerRadius = 15;
-    back.layer.borderWidth = 0.7;
-    back.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-    back.tag = 9001;
-    [back addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-    [self.container addSubview:back];
-
-    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(114, 10, host.bounds.size.width - 130, 30)];
-    _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
-    _titleLabel.font = [UIFont systemFontOfSize:10];
-    _titleLabel.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
-    _titleLabel.textAlignment = NSTextAlignmentRight;
-    _titleLabel.tag = 9002;
-    [self.container addSubview:_titleLabel];
-
-    // 长按整页 1.5s 也可返回（防止网页吞掉触摸时出不来）
-    UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pageLongPress:)];
-    lp.minimumPressDuration = 2.5;   // 太短会误伤网页里的长按选择
-    lp.cancelsTouchesInView = NO;
-    [self.container addGestureRecognizer:lp];
+    if (self.webView.superview != self.container)
+        [self.container insertSubview:self.webView atIndex:0];
 
     [host addSubview:self.container];
     [host bringSubviewToFront:self.container];
-    self.active = YES;
 }
 
 - (void)pageLongPress:(UILongPressGestureRecognizer*)g
@@ -147,75 +207,85 @@ extern h5ggEngine* h5gg;
     if (g.state == UIGestureRecognizerStateBegan) [self close];
 }
 
-- (void)runHTML:(NSString*)html title:(NSString*)title
+- (void)_runHTML:(NSString*)html title:(NSString*)title
 {
-    if (self.active) [self close];
+    if (![NSThread isMainThread]) return;
     [self ensureContainer];
+    if (!self.webView) return;
+    _closing = NO;
     _didInject = NO;
     self.pageTitle = title ?: @"HTML";
     _titleLabel.text = self.pageTitle;
-    NSString* safe = [html isKindOfClass:NSString.class] ? html : @"";
-    // 注意：不清 pendingJS —— runJavaScript 在调用本方法前已设置好
-    [self.webView loadHTMLString:safe baseURL:[NSURL fileURLWithPath:NSHomeDirectory()]];
+    [self.webView loadHTMLString:(html ?: @"") baseURL:[NSURL fileURLWithPath:NSHomeDirectory()]];
+    [self.delegate runnerDidOpenPage:self.pageTitle];
 }
 
-- (void)runURL:(NSString*)url title:(NSString*)title
+- (void)_runURL:(NSString*)url title:(NSString*)title
 {
-    if (self.active) [self close];
-    [self ensureContainer];
-    _didInject = NO;
-    self.pageTitle = title ?: url;
-    _titleLabel.text = self.pageTitle;
+    if (![NSThread isMainThread]) return;
     NSURL* u = [NSURL URLWithString:url ?: @""];
-    if (!u) { [H5GGNativeToast show:@"地址无效"]; [self close]; return; }
+    if (!u || !u.scheme.length) {
+        [H5GGNativeToast show:@"地址无效"];
+        return;
+    }
+    [self ensureContainer];
+    if (!self.webView) return;
+    _closing = NO;
+    _didInject = NO;
+    self.pageTitle = title.length ? title : url;
+    _titleLabel.text = self.pageTitle;
     [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
+    [self.delegate runnerDidOpenPage:self.pageTitle];
 }
 
-- (void)runJavaScript:(NSString*)code title:(NSString*)title
+- (void)_runJavaScript:(NSString*)code title:(NSString*)title
 {
+    if (![NSThread isMainThread]) return;
     NSString* safe = [code isKindOfClass:NSString.class] ? code : @"";
-    // 用一个空白页承载，方便把 console 输出回显
+    // 空白页承载脚本执行，console 输出回显到页面
     NSString* shell =
     @"<!DOCTYPE html><html><head><meta charset='utf-8'>"
      "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-     "<style>body{margin:0;background:#0b0d14;color:#dfe5f2;font:12px/1.5 ui-monospace,Menlo,monospace}"
+     "<style>html,body{margin:0;height:100%;background:#0b0d14;color:#e6ebf7;"
+     "font:12px/1.55 ui-monospace,Menlo,monospace}"
      "#o{padding:10px;white-space:pre-wrap;word-break:break-word}"
-     ".t{color:#22d3ee}.e{color:#ff5c72}.r{color:#8b94a9}</style></head>"
+     ".e{color:#ff7b8c}.k{color:#7fe3ff}.r{color:#9aa6bd}</style></head>"
      "<body><div id='o'></div>"
      "<script>"
      "var O=document.getElementById('o');"
-     "function w(c,s){var d=document.createElement('div');d.className=c;d.textContent=s;O.appendChild(d);}"
+     "function w(c,s){var d=document.createElement('div');if(c)d.className=c;d.textContent=s;O.appendChild(d);}"
      "console.log=function(){var a=[].slice.call(arguments).join(' ');w('','› '+a);};"
+     "console.info=console.log;"
      "console.error=function(){var a=[].slice.call(arguments).join(' ');w('e','✗ '+a);};"
+     "console.warn=console.error;"
      "window.onerror=function(m,u,l){w('e','✗ '+m+' @'+l);};"
      "</script></body></html>";
     self.pendingJS = safe;
-    [self runHTML:shell title:title ?: @"JavaScript"];
+    [self _runHTML:shell title:(title.length ? title : @"JavaScript")];
     __weak H5GGRunner* ws = self;
     // didFinishLoad 是主路径；这里的延时只作兜底（极少数页面不触发 finish）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (ws.pendingJS.length) {
-            NSString* js = ws.pendingJS;
-            ws.pendingJS = nil;
-            [ws executeUserCode:js];
-        }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        H5GGRunner* ss = ws;
+        if (!ss || !ss.pendingJS.length) return;
+        NSString* js = ss.pendingJS;
+        ss.pendingJS = nil;
+        [ss executeUserCode:js];
     });
 }
 
 - (void)executeUserCode:(NSString*)code
 {
-    if (!code.length) return;
-    NSString* escaped = [self jsStringLiteral:code];
+    if (![NSThread isMainThread] || !code.length || !self.webView) return;
+    // 先按完整语句块执行；失败再按表达式 eval 兜底
     NSString* wrap = [NSString stringWithFormat:
-        @"try{ var __r = (function(){ %@ \n})(); "
+        @"try{ var __r = (function(){\n%@\n})(); "
          "if (__r !== undefined) console.log('⇒ ' + String(__r)); }"
          "catch(e){ console.error(e && e.message ? e.message : String(e)); }", code];
-    // 先尝试直接执行（用户代码本身可能就是完整语句块）
     NSString* out = [self.webView stringByEvaluatingJavaScriptFromString:wrap];
-    if (!out.length && escaped.length) {
-        // 兜底：把代码作为字符串 eval，兼容只写了表达式的情况
+    if (!out.length) {
         [self.webView stringByEvaluatingJavaScriptFromString:
-            [NSString stringWithFormat:@"try{eval(%@)}catch(e){console.error(String(e))}", escaped]];
+            [NSString stringWithFormat:@"try{console.log('⇒ '+String(eval(%@)))}catch(e){console.error(String(e))}",
+                                       [self jsStringLiteral:code]]];
     }
 }
 
@@ -238,6 +308,7 @@ extern h5ggEngine* h5gg;
 
 - (void)webViewDidFinishLoad:(UIWebView*)webView
 {
+    if (![NSThread isMainThread] || _closing || webView != self.webView) return;
     [self injectBridge];
     if (self.pendingJS.length) {
         NSString* js = self.pendingJS;
@@ -250,91 +321,123 @@ extern h5ggEngine* h5gg;
     if (!_didInject) {
         _didInject = YES;
         // 页面自带脚本执行完后再注入一次，覆盖 window.onload 里重新赋值的情况
+        [_injectTimer invalidate];
         __weak H5GGRunner* ws = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        _injectTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer* t) {
             [ws injectBridge];
-        });
+        }];
     }
 }
 
 - (void)injectBridge
 {
-    if (!self.webView) return;
+    if (![NSThread isMainThread] || !self.webView || _closing) return;
     JSContext* ctx = nil;
     @try {
         ctx = [self.webView valueForKeyPath:@"documentView.webView.mainFrame.javaScriptContext"];
     } @catch (NSException* e) { ctx = nil; }
-    if (!ctx) return;
+    if (![ctx isKindOfClass:JSContext.class]) return;
 
     self.ctx = ctx;
     ctx.exceptionHandler = ^(JSContext* c, JSValue* ex) {
         NSLog(@"[H5GG Runner] JS exception: %@", ex);
     };
 
+    // 关键：h5gg 为 nil 时不要写键，JSContext 对 nil 赋值会抛异常
     if (h5gg) {
-        ctx[@"h5gg"] = h5gg;              // JSExport 自动桥接，等价原版注入
-        ctx[@"__h5gg_version"] = @"11.0";
+        ctx[@"h5gg"] = h5gg;
+        ctx[@"window"][@"h5gg"] = h5gg;
     }
-    // 同时挂到 window 上：部分原版模板直接访问 window.h5gg
-    ctx[@"window"][@"h5gg"] = h5gg;
+    ctx[@"__h5gg_version"] = @"12.0";
+    ctx[@"h5gg_internel_version"] = @12.0;
 }
 
 - (NSString*)evalJS:(NSString*)code
 {
-    if (!self.webView || !code.length) return @"";
-    return [self.webView stringByEvaluatingJavaScriptFromString:code] ?: @"";
+    // 只允许主线程调用：主线程在 stringByEvaluatingJavaScriptFromString 里等 WebThread 时，
+    // 若 WebThread 反向 dispatch_sync 主线程会立即死锁，因此非主线程直接返回空串。
+    if (![NSThread isMainThread]) {
+        NSLog(@"[H5GG Runner] evalJS ignored off-main: %@", code);
+        return @"";
+    }
+    if (!self.webView || !code.length || _closing) return @"";
+    NSString* r = nil;
+    @try {
+        r = [self.webView stringByEvaluatingJavaScriptFromString:code];
+    } @catch (NSException* e) { r = nil; }
+    return r ?: @"";
+}
+
+- (void)webView:(UIWebView*)webView didFailLoadWithError:(NSError*)error
+{
+    if (_closing || webView != self.webView) return;
+    // 取消加载会返回 NSURLErrorCancelled，不是真正的失败
+    if (error.code == NSURLErrorCancelled) return;
+    NSLog(@"[H5GG Runner] load failed: %@", error);
 }
 
 #pragma mark - 关闭（重点：断开 JS 堆与 OC 的所有强引用）
 
 - (void)close
 {
-    if (!self.container && !self.webView) { self.active = NO; return; }
+    if ([NSThread isMainThread]) [self performClose];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self performClose]; });
+}
 
-    [self.webView stopLoading];
-    self.webView.delegate = nil;
+- (void)performClose
+{
+    if (![NSThread isMainThread]) return;
+    if (_closing) return;
+    _closing = YES;
 
-    // 1) 断开 JS → OC 的桥接引用（否则 JSContext 会一直持有 h5gg 与页面闭包）
-    @try {
-        if (self.ctx) {
-            self.ctx[@"h5gg"] = nil;
-            self.ctx[@"window"][@"h5gg"] = nil;
-            self.ctx.exceptionHandler = nil;
-        }
-    } @catch (NSException* e) { }
+    [_injectTimer invalidate];
+    _injectTimer = nil;
+    self.pendingJS = nil;
 
-    // 2) 清空页面，让 WebKit 释放 DOM / JS 堆
-    [self.webView loadHTMLString:@"<!DOCTYPE html><html><body></body></html>" baseURL:nil];
-    self.ctx = nil;
-    _didInject = NO;
-
-    // 3) 移除视图
-    [self.container removeFromSuperview];
-    self.container = nil;
-    [self.webView removeFromSuperview];
+    UIWebView* wv = self.webView;
     self.webView = nil;
-    _titleLabel = nil;
 
-    self.active = NO;
+    // 1) 先摘视图：立刻停止接收触摸与渲染，避免关闭动画期间回调进来
+    [self.container removeFromSuperview];
+
+    if (wv) {
+        wv.delegate = nil;
+        [wv stopLoading];
+    }
+
+    // 2) 断开 JS → OC 的桥接引用（否则 JSContext 会一直持有 h5gg 与页面闭包）
+    JSContext* ctx = self.ctx;
+    self.ctx = nil;
+    if (ctx) {
+        @try {
+            ctx[@"h5gg"] = nil;
+            ctx[@"window"][@"h5gg"] = nil;
+            ctx.exceptionHandler = nil;
+        } @catch (NSException* e) { }
+    }
+
+    // 3) 清空页面，让 WebKit 释放 DOM / JS 堆
+    if (wv) {
+        @try {
+            [wv loadHTMLString:@"<!DOCTYPE html><html><body></body></html>" baseURL:nil];
+        } @catch (NSException* e) { }
+    }
+    [wv removeFromSuperview];
+
+    self.container = nil;
+    _titleLabel = nil;
+    _didInject = NO;
+    _closing = NO;
     self.pageTitle = nil;
+    [self.delegate runnerDidClose];
 }
 
 - (void)dealloc
 {
+    [_injectTimer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 @end
-
-// ---- C 入口：供 h5gg.h 里的 JSExport 调用（避免头文件循环依赖）----
-static inline void H5GGRunHTML(NSString* html, NSString* title) {
-    [[H5GGRunner shared] runHTML:html title:title];
-}
-static inline void H5GGRunURL(NSString* url, NSString* title) {
-    [[H5GGRunner shared] runURL:url title:title];
-}
-static inline void H5GGRunJS(NSString* code, NSString* title) {
-    [[H5GGRunner shared] runJavaScript:code title:title];
-}
 
 #endif /* H5GGRunner_h */

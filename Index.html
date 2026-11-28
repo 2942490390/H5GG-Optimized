@@ -7,8 +7,8 @@
 <title>H5GG Studio</title>
 <style>
 :root{
-  --bg:#07080e; --txt:#e9edf7; --dim:#8b94a9; --line:rgba(255,255,255,.085);
-  --card:rgba(255,255,255,.052); --card2:rgba(255,255,255,.085);
+  --bg:#07080e; --txt:#f4f7fd; --dim:#b9c3d6; --line:rgba(255,255,255,.13);
+  --card:rgba(255,255,255,.075); --card2:rgba(255,255,255,.115);
   --acc:#7c5cff; --acc2:#22d3ee; --ok:#34d399; --err:#ff5c72; --warn:#fbbf24;
   --code-size:11.5px; --code-lh:18px;
 }
@@ -108,15 +108,15 @@ button{font-family:inherit;color:inherit;background:none;border:0;padding:0;curs
 .cout{overflow:auto;overflow-x:hidden;padding:6px 9px 10px;font:10.5px/1.5 ui-monospace,"SF Mono",Menlo,monospace;
   -webkit-overflow-scrolling:touch}
 .ln{display:block;padding:1px 0;word-break:break-word;white-space:pre-wrap}
-.ln .ts{color:#4a536b;font-size:9px;margin-right:6px;font-variant-numeric:tabular-nums}
-.ln .tx{color:#c7cfe2}
+.ln .ts{color:#7d8aa6;font-size:9px;margin-right:6px;font-variant-numeric:tabular-nums}
+.ln .tx{color:#dbe3f2}
 .ln.ok .tx{color:#9ff0cd}.ln.err .tx{color:#ff9aa8}.ln.warn .tx{color:#ffd88a}
 .ln.sys .tx{color:#8ea0ff}
 .ln.cmd .tx{color:#e9edf7}
 .ln.cmd .tx b{color:var(--acc2);font-weight:700}
 
 /* status */
-.status{display:flex;align-items:center;padding:0 4px;font-size:9.5px;color:#98a2b8;
+.status{display:flex;align-items:center;padding:0 4px;font-size:10px;color:#b9c3d6;
   font-variant-numeric:tabular-nums;letter-spacing:.1px}
 .status > span{margin-right:10px}
 .status .grow{flex:1;margin-right:0}
@@ -154,7 +154,7 @@ body.dim .app{filter:brightness(.45)}
   background:rgba(255,255,255,.032)}
 .api .sig{font:10px/1.4 ui-monospace,Menlo,monospace;color:#cfe0ff}
 .api .sig b{color:var(--acc2)}
-.api .desc{font-size:9px;color:var(--dim);margin-top:2px}
+.api .desc{font-size:10px;color:var(--dim);margin-top:2px}
 .api:active{background:rgba(124,92,255,.16)}
 
 /* template menu */
@@ -168,11 +168,11 @@ body.dim .app{filter:brightness(.45)}
 .sheet.on{transform:translateY(0)}
 .sheet .h{font-size:10px;color:var(--dim);padding:2px 4px 8px;letter-spacing:.3px}
 .sheet .it{display:flex;align-items:center;justify-content:space-between;
-  padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.045);margin-bottom:5px;
+  padding:9px 10px;border-radius:10px;background:rgba(255,255,255,.085);margin-bottom:5px;
   border:1px solid var(--line);min-width:0}
 .sheet .it > div:first-child{min-width:0;overflow:hidden}
 .sheet .it .a{font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sheet .it .b{font-size:9px;color:var(--dim);margin-top:1px}
+.sheet .it .b{font-size:10px;color:var(--dim);margin-top:1px}
 .sheet .it:active{background:rgba(124,92,255,.18)}
 
 @media (orientation:landscape) and (min-width:620px){

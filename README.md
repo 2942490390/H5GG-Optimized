@@ -1,4 +1,4 @@
-# H5GG (Studio UI v11 · Optimized · gglua · Host Lua Bridge)
+# H5GG (Studio UI v12 · Optimized · gglua · Host Lua Bridge)
 
 **Discuss in [Discord](https://discord.gg/FAs4MH7HMc) or [iosgods.com](https://iosgods.com/forum/595-h5gg-igamegod/)**
 
@@ -8,20 +8,38 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `11.0.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `12.0.0-studio`
 
 ## Download
 
-Latest: **[v11.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v11.0.0-studio)**
+Latest: **[v12.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v12.0.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v11.0.0-studio/com.test.h5gg.optimized_11.0.0-studio_iphoneos-arm.deb) | ~770 KB | full package — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v11.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb) | ~808 KB | full package — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/H5GG-Optimized-source.zip) | ~29 MB | complete source tree |
 
-MD5 (dylib) is listed in `CHECKSUMS-11.0.0.txt` · full source: [source zip](https://github.com/2942490390/H5GG-Optimized/archive/refs/tags/v11.0.0-studio.zip)
+MD5 (dylib / deb) is listed in `CHECKSUMS-12.0.0.txt` · full source also browsable at [tag v12.0.0-studio](https://github.com/2942490390/H5GG-Optimized/tree/v12.0.0-studio)
 
----
+## What's new in v12
+
+Full root-cause write-up: **[FIXES-12.0.md](FIXES-12.0.md)**
+
+| # | Change | Detail |
+|---|---|---|
+| 1 | **Bridge-page crash fixed (WebThread → UIKit)** | `h5gg.openHTML()` runs on **WebThread**, not the main thread. `ensureContainer` was allocating `UIView` / `UIWebView` and touching `UIWindow` there → `EXC_BAD_ACCESS`. Every public entry (`runHTML:` / `runURL:` / `runJavaScript:` / `close`) now marshals to the main queue with `dispatch_async` only — a `dispatch_sync` would deadlock against `stringByEvaluatingJavaScriptFromString:` |
+| 2 | **Bridge init crash fixed (LC_SYMTAB out of range)** | `symoff` / `stroff` are **file offsets**; on a dyld shared-cache image `hdr + symoff` has no mapping. New `H5GGIsReadableRange()` walks `mach_vm_region` page by page before any dereference, plus `nsyms ≤ 800000`, `symoff ≥ 0x1000`, system-library skip list, and a one-shot `_symtabDone` cache |
+| 3 | **Script page crash fixed (Lua thread + ABI)** | `lua_State` is single-threaded: `executeCode` / `callFunction` / `getGlobal` now run via `H5GGRunOnMainSync` (4 s guard) inside `@synchronized`, and `lua_pcall` vs `lua_pcallk` is dispatched by version. The `sky-7.9` hard-coded offset fallback is gone — a wrong offset jumps into a random function |
+| 4 | **Nearby search works more than once** | v11 deleted the old result set **before** checking `newCount == 0`, so a 0-hit search "rolled back" to an empty list and every later attempt said *list is empty*. Now a candidate result is built alongside the old one and only swapped in on success; 0 hits keep the previous set intact — retry with another type or a bigger range as often as you want |
+| 5 | **Nearby search window merge** | Overlapping windows used to `continue`, dropping the address entirely (holes in the hit set). Now `lo = max(lo, lastEnd)` merges the overlap instead of skipping it |
+| 6 | **Nearby search leak** | Old `result_region`s were unlinked (`= NULL`) and never freed; one nearby search leaked a whole result set. Unified `dropRegion()` on both the success and rollback paths |
+| 7 | **Search stutter / crash** | Scans run on a serial queue (main thread only updates UI), `clearResults` no longer `delete`s the engine object (background scans held a dangling `this`), and `mach_vm_region`'s in/out `count` / `object` are re-initialised **inside** the loop — previously only the first region was ever scanned |
+| 8 | **Contrast in both themes** | Glass now has a real `fillLayer` (dark `#0E1119` @90%, light `#FCFCFC` @94%) so background brightness cannot bleed through; `H5GGAdaptiveText` picks white or black by **WCAG contrast ratio** against that fill. Light theme's `text2` / accent / danger are darkened one step |
+| 9 | **Memory viewer: multi-type live values** | Tick up to 4 type chips and every address row shows all of them (`i32 100   f32 1.4`) on a second sub-line, refreshed once per second and paused while scrolling. Long-press a chip → becomes the primary type and snaps the step (i8→1, i16→2, i32/f32→4, i64/f64→8) |
+| 10 | **Pointer chains: module + base + offset** | Results read `UnityFramework   基址 0x104ABC000` / `+0x1F2A4  深度 3  槽位 0x104ABD0A0`. Module base comes from the real dyld image (`base` = Mach-O header), not a region start |
+| 11 | **Theme switch rebuilds the panel** | Colours are baked into `CGColor` at creation, so tinting alone did nothing. `reloadForTheme` → `H5GGReinstallNativeUI` rebuilds while keeping the panel frame and the active tab |
+| 12 | **Smaller fixes** | Script page no longer sits under the tab bar (`H5GGTabReserve`); Lua console no longer prints the previous `lastError` on success; bridge page shows `st[@"error"]` instead of failing silently; `gg.VERSION` / `gg_version()` / package name / UI all read `H5GG_VERSION_STR` |
 
 ## What's new in v11
 
@@ -70,7 +88,7 @@ API: [API-Reference.md](API-Reference.md) · Engine: [ANALYSIS.md](ANALYSIS.md)
 |---|---|
 | **主页 Home** | Engine status, PID, result count, range, quick actions (search / memory / favorites / pointer chain / console / IDE) |
 | **搜索 Search** | Process picker, 11 type chips, value/range field, new/refine/nearby/group search, **results ⇄ favorites** segmented page, checkbox multi-select, batch write |
-| **内存 Memory** | Type × step × jump, 22-row window with ±offset highlight, i32/f32 preview, module+offset, Hex sheet, star |
+| **内存 Memory** | **Multi-type live readings** (up to 4 chips per row), type × step × jump, 22-row window with ±offset highlight, module+offset, Hex sheet, star |
 | **脚本 Script** | New **H5GG Studio** IDE (Lua/JS, script library, templates, console) |
 | **桥接 Bridge** | Host Lua bridge with per-action result log |
 | **控制台 Console** | Embedded native Lua console (gg.* / host Lua), `print` capture |
@@ -93,16 +111,17 @@ the filter box matches alias, address, value and type in one pass.
 ### Pointer chain
 
 ```
-target 0x16BCDFA20
-  ← [0x104A2C318 + 0x20]        ← level 1 (heap object field)
-  ← [0x1048B0A40 + 0x18]        ← level 2 (static data → module+offset)
+UnityFramework   基址 0x104ABC000
++0x1F2A4   深度 3   槽位 0x104ABD0A0
++0x1F2A4 → 0x16F2A3B40 +0x10 → 0x16F2A3C00 +0x0 → 0x16BCDFA20
 ```
 
 The scanner walks **outwards**: level 1 finds 8-byte values within `target - offset … target`;
 level 2 finds pointers to those slots, and so on. Only writable regions are scanned, addresses are
 8-byte aligned, and matching uses a 64-byte bucket hash so each level is a single pass. A chain is
-reported only when its outermost slot lies inside a loaded image (static base), and the UI prints
-`module + offset` for it.
+reported only when its outermost slot lies inside a loaded image (static base); the first line gives
+the **dynamically resolved module name and its Mach-O base**, the second the module-relative offset,
+chain depth, pointer-slot address and the full hop list.
 
 ---
 
@@ -231,13 +250,23 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 
 | File | Description |
 |---|---|
-| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_10.0.0-studio_iphoneos-arm.deb` | tweak package, installs to `/usr/lib/H5GG.dylib` |
-| `H5GG-Optimized-source.zip` | complete source archive (in parent workspace) |
+| `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.1 MB — contains all APIs + Studio UI |
+| `build/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb` | tweak package (~808 KB), installs to `/usr/lib/H5GG.dylib` |
+| `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~29 MB |
+| `CHECKSUMS-12.0.0.txt` | MD5 / SHA-256 of both binaries |
+| `FIXES-12.0.md` | v12 root-cause write-up for every reported bug |
 
 ---
 
 ## Screenshots
+
+v12 script IDE (portrait 390×844 / landscape 844×390):
+
+![v12 portrait](/docs-preview-portrait.png)
+
+![v12 landscape](/docs-preview-landscape.png)
+
+Native Studio UI (memory / search / bridge):
 
 ![text](/pictures/h5gg1.png)
 

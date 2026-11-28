@@ -196,7 +196,7 @@ void showFloatWindow(bool show);
 
     UILabel* title = H5GGLbl(@"H5GG Workbench", 15, YES, [H5GGTheme text]);
     title.tag = 1; [self.hero addSubview:title];
-    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@  ·  优化引擎 / ggLua / 宿主桥接", @H5GG_VERSION],
+    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@  ·  优化引擎 / ggLua / 宿主桥接", @H5GG_VERSION_STR],
                            9.5, NO, [H5GGTheme text2]);
     ver.tag = 2; [self.hero addSubview:ver];
 
@@ -514,6 +514,8 @@ static dispatch_queue_t H5GGSearchQueue(void)
             H5GGSearchVC* ss = weakSelf;
             if (!ss) return;
             [ss setSearching:NO];
+            // 结果集整体变了（收窄/清空/邻近搜索命中集），旧的勾选已失效
+            [ss.selected removeAllObjects];
             [ss refresh];
         });
     });
@@ -588,7 +590,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
     __weak H5GGSearchVC* ws = self;
     [H5GGNearbySheet showWithValue:self.valueField.text ?: @""
                               type:self.currentType
-                             range:@"0x100"
+                             range:nil
                         completion:^(NSString* value, NSString* type, NSString* range) {
         H5GGSearchVC* ss = ws; if (!ss) return;
         [ss runSearchTask:[NSString stringWithFormat:@"邻近 %@ (%@)…", value, type] block:^{
@@ -680,6 +682,8 @@ static dispatch_queue_t H5GGSearchQueue(void)
 }
 
 - (void)refresh {
+    // 扫描进行中不要读结果集：读到的可能是半成品，还会和后台线程抢锁
+    if (self.busy) return;
     if (!h5gg) { self.results = @[]; }
     else {
         long cnt = [h5gg getResultsCount];
@@ -856,7 +860,10 @@ static dispatch_queue_t H5GGSearchQueue(void)
 }
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    if (floatH5) floatH5.frame = CGRectMake(0, 0, w, h);
+    // [v12] 高度要扣掉 Tab 预留，否则 HTML 页最后一行（控制台底部）被 Tab 栏压住，
+    // 看起来就是"UI 层布局错误遮挡"。
+    CGFloat reserve = H5GGTabReserve(self.view.bounds.size);
+    if (floatH5) floatH5.frame = CGRectMake(0, 0, w, MAX(80, h - reserve));
 }
 @end
 
@@ -876,7 +883,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
 @implementation H5GGBridgeVC
 
 - (void)buildContent {
-    self.statusLabel = H5GGLbl(@"状态: 未初始化", 9.5, NO, [H5GGTheme text2]);
+    self.statusLabel = H5GGLbl(@"状态: 未初始化", 10.0, NO, [H5GGTheme text2]);
     self.statusLabel.numberOfLines = 3;   // [v11] 进度/状态/错误 三条
     self.statusLabel.tag = 1;
     [self.scroll addSubview:self.statusLabel];
@@ -977,7 +984,10 @@ static dispatch_queue_t H5GGSearchQueue(void)
                 NSInteger n = [st[@"resolved"] integerValue];
                 msg = [NSString stringWithFormat:@"已解析 %ld/12 个函数（来源 %@）", (long)n, st[@"symbolSource"] ?: @"?"];
             } else {
-                msg = @"初始化失败：该游戏 Lua 符号被 strip，请切换版本或填入偏移后「解析符号」";
+                NSDictionary* st = [h5gg luaBridgeStatus];
+                NSString* e = [st[@"error"] description] ?: @"";
+                msg = e.length ? [NSString stringWithFormat:@"初始化失败：%@", e]
+                               : @"初始化失败：该游戏 Lua 符号被 strip";
             }
             break;
         case 1: {
@@ -996,10 +1006,24 @@ static dispatch_queue_t H5GGSearchQueue(void)
             break;
         }
         case 2: {
-            int n = [h5gg luaBridgeScan:16];
-            ok = n > 0;
-            msg = [NSString stringWithFormat:@"扫描到 %d 个 lua_State", n];
-            break;
+            // 全内存扫描约 0.5~1s，放到后台，避免主线程卡住被判 watchdog
+            [self log:@"扫描中…"];
+            [H5GGNativeToast show:@"正在扫描 lua_State…"];
+            __weak H5GGBridgeVC* ws = self;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                int n = [h5gg luaBridgeScan:16];
+                NSDictionary* st = [h5gg luaBridgeStatus];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    H5GGBridgeVC* ss = ws; if (!ss) return;
+                    NSString* m = [NSString stringWithFormat:@"扫描到 %d 个 lua_State", n];
+                    NSString* e = [st[@"error"] description] ?: @"";
+                    [ss log:[NSString stringWithFormat:@"%@ %@%@", n > 0 ? @"✓" : @"✗", m,
+                             e.length ? [NSString stringWithFormat:@" · %@", e] : @""]];
+                    [H5GGNativeToast show:n > 0 ? m : @"未发现 lua_State"];
+                    [ss refresh];
+                });
+            });
+            return;
         }
         case 3: {
             NSString* s = self.stateField.text;
@@ -1073,7 +1097,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
         [(UIView*)self.verChips[i] setFrame:CGRectMake(pad + i*48, y, 44, 22)];
     y += 26;
 
-    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 34); y += 36;
+    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 44); y += 46;
     self.stateField.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 30;
 
     CGFloat usableH = h - H5GGTabReserve(self.view.bounds.size);
@@ -1252,7 +1276,10 @@ static dispatch_queue_t H5GGSearchQueue(void)
 
 - (void)themeChanged {
     [H5GGTheme setStyle:(H5GGThemeStyle)self.themeSel.selectedSegmentIndex];
-    if (self.owner && [self.owner respondsToSelector:@selector(refreshAll)])
+    // 主题色是写死在控件上的，必须重建界面才能整体换肤
+    if (self.owner && [self.owner respondsToSelector:@selector(reloadForTheme)])
+        [self.owner performSelector:@selector(reloadForTheme)];
+    else if (self.owner && [self.owner respondsToSelector:@selector(refreshAll)])
         [self.owner performSelector:@selector(refreshAll)];
 }
 - (void)scaleChanged {
@@ -1330,8 +1357,11 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // ===========================================================================
 // 8. 根控制器
 // ===========================================================================
-@interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>
-@property (nonatomic, strong) H5GGGlassTabBar* tabBar;
+// 主题切换需要重建界面：主题色写死在每个控件的 backgroundColor / textColor 上，
+// 只刷 tint 不可能让几十个已有 label 变色。重建是最省事也最可靠的做法。
+static void H5GGReinstallNativeUI(NSInteger tab);
+
+@interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>@property (nonatomic, strong) H5GGGlassTabBar* tabBar;
 @property (nonatomic, strong) UIView* header;
 @property (nonatomic, strong) H5GGGlassView* headerGlass;
 @property (nonatomic, strong) H5GGAuroraView* aurora;
@@ -1495,6 +1525,12 @@ static dispatch_queue_t H5GGSearchQueue(void)
     [self.view setNeedsLayout];
 }
 
+// 主题切换：延迟一帧重建整个面板（等当前点击事件退出调用栈再拆自己）
+- (void)reloadForTheme {
+    NSInteger tab = self.currentTab;
+    dispatch_async(dispatch_get_main_queue(), ^{ H5GGReinstallNativeUI(tab); });
+}
+
 #pragma mark - H5GGMemoryNavigator
 - (void)jumpToMemoryAddress:(NSString*)address type:(NSString*)type {
     if (!address.length) return;
@@ -1599,6 +1635,27 @@ static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
             });
         };
     }
+}
+
+// 主题切换重建：保留面板位置/尺寸与当前 Tab
+static void H5GGReinstallNativeUI(NSInteger tab)
+{
+    UIWindow* win = floatWindow;
+    if (!win || win.hidden) win = H5GGAlertHostWindow();
+    if (!win) return;
+
+    CGRect keep = gNativePanel ? gNativePanel.frame : CGRectZero;
+
+    H5GGTabBarController* vc = [[H5GGTabBarController alloc] init];
+    H5GGInstallNativeUI(win, vc);
+
+    if (!CGRectIsEmpty(keep)) {
+        vc.panel.frame = keep;
+        gWindowLayout.lastAppliedRect = keep;
+        if (PGVSharedData) PGVSharedData->floatMenuRect = keep;
+        [vc.view setNeedsLayout];
+    }
+    [vc showTab:tab];
 }
 
 #endif /* H5GG_NativeUI_h */

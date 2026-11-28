@@ -45,6 +45,7 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 + (void)setStyle:(H5GGThemeStyle)style;
 + (BOOL)isDark;
 + (UIColor*)bg;
++ (UIColor*)panelFill;
 + (UIColor*)card;
 + (UIColor*)card2;
 + (UIColor*)row;
@@ -72,25 +73,35 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
     return gH5GGThemeStyle == H5GGThemeStyleDark;
 }
 // 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供
-+ (UIColor*)bg      { return [self isDark] ? [UIColor colorWithRed:0.043 green:0.051 blue:0.078 alpha:1.0]
-                                            : [UIColor colorWithRed:0.93 green:0.94 blue:0.97 alpha:1.0]; }
-+ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.070 green:0.080 blue:0.115 alpha:0.80]
-                                            : [UIColor colorWithWhite:1.0 alpha:0.86]; }
-+ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.120 green:0.138 blue:0.192 alpha:0.88]
-                                            : [UIColor colorWithWhite:0.94 alpha:0.94]; }
-+ (UIColor*)row     { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.035]
-                                            : [UIColor colorWithWhite:0.0 alpha:0.030]; }
++ (UIColor*)bg      { return [self isDark] ? [UIColor colorWithRed:0.031 green:0.039 blue:0.059 alpha:1.0]
+                                            : [UIColor colorWithRed:0.949 green:0.957 blue:0.976 alpha:1.0]; }
+// 玻璃的"实体填充层"：铺在模糊之上、文字之下。
+// 这是 v12 解决"深浅色都看不清"的关键 —— ultraThin 材质几乎全透，
+// 亮色游戏画面透上来后白字对比度不足；加一层 0.90 的实色后，
+// 文字背景永远是稳定的深/浅底，对比度可计算、可保证。
++ (UIColor*)panelFill { return [self isDark] ? [UIColor colorWithRed:0.055 green:0.067 blue:0.098 alpha:0.90]
+                                              : [UIColor colorWithWhite:0.99 alpha:0.94]; }
++ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.075 green:0.086 blue:0.122 alpha:0.94]
+                                            : [UIColor colorWithWhite:1.0 alpha:0.96]; }
++ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.133 green:0.153 blue:0.208 alpha:0.98]
+                                            : [UIColor colorWithRed:0.898 green:0.914 blue:0.949 alpha:1.0]; }
++ (UIColor*)row     { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055]
+                                            : [UIColor colorWithWhite:0.0 alpha:0.042]; }
 + (UIColor*)accent  { return [UIColor colorWithRed:0.49 green:0.36 blue:0.98 alpha:1.0]; }
-+ (UIColor*)accent2 { return [UIColor colorWithRed:0.16 green:0.86 blue:0.96 alpha:1.0]; }
-+ (UIColor*)danger  { return [UIColor colorWithRed:1.00 green:0.32 blue:0.38 alpha:1.0]; }
-+ (UIColor*)ok      { return [UIColor colorWithRed:0.20 green:0.84 blue:0.46 alpha:1.0]; }
-+ (UIColor*)warn    { return [UIColor colorWithRed:1.00 green:0.72 blue:0.25 alpha:1.0]; }
-+ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:0.99 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.08 alpha:1.0]; }
-+ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithWhite:0.80 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.35 alpha:1.0]; }
-+ (UIColor*)separator { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.07]
-                                             : [UIColor colorWithWhite:0.0 alpha:0.07]; }
++ (UIColor*)accent2 { return [self isDark] ? [UIColor colorWithRed:0.25 green:0.87 blue:0.97 alpha:1.0]
+                                            : [UIColor colorWithRed:0.05 green:0.55 blue:0.71 alpha:1.0]; }
++ (UIColor*)danger  { return [self isDark] ? [UIColor colorWithRed:1.00 green:0.42 blue:0.47 alpha:1.0]
+                                            : [UIColor colorWithRed:0.80 green:0.13 blue:0.20 alpha:1.0]; }
++ (UIColor*)ok      { return [self isDark] ? [UIColor colorWithRed:0.29 green:0.90 blue:0.55 alpha:1.0]
+                                            : [UIColor colorWithRed:0.05 green:0.52 blue:0.28 alpha:1.0]; }
++ (UIColor*)warn    { return [self isDark] ? [UIColor colorWithRed:1.00 green:0.78 blue:0.34 alpha:1.0]
+                                            : [UIColor colorWithRed:0.62 green:0.40 blue:0.02 alpha:1.0]; }
++ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:1.0]
+                                            : [UIColor colorWithWhite:0.043 alpha:1.0]; }
++ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithRed:0.812 green:0.847 blue:0.914 alpha:1.0]
+                                            : [UIColor colorWithRed:0.235 green:0.275 blue:0.349 alpha:1.0]; }
++ (UIColor*)separator { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.12]
+                                             : [UIColor colorWithWhite:0.0 alpha:0.12]; }
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
     return bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
 }
@@ -131,6 +142,7 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
 // 玻璃：模糊 + 彩色 tint + 顶部镜面高光 + 细描边 + 柔和外阴影
 @interface H5GGGlassView : UIView
 @property (nonatomic, strong) UIVisualEffectView* effectView;
+@property (nonatomic, strong) CALayer* fillLayer;
 @property (nonatomic, strong) CAGradientLayer* tintLayer;
 @property (nonatomic, strong) CAGradientLayer* specularLayer;
 @property (nonatomic, strong) CAGradientLayer* rimLayer;
@@ -153,6 +165,11 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
         _effectView.clipsToBounds = YES;
         [self addSubview:_effectView];
 
+        // 实体填充：文字背景的对比度保障（必须压在 tint / 高光之下）
+        _fillLayer = [CALayer layer];
+        _fillLayer.name = @"h5ggFill";
+        [_effectView.contentView.layer addSublayer:_fillLayer];
+
         // 彩色 tint：让玻璃带一点品牌色，深色底上不会变"灰板"
         _tintLayer = [CAGradientLayer layer];
         _tintLayer.name = @"h5ggTint";
@@ -166,8 +183,8 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
         _specularLayer.name = @"h5ggSpecular";
         _specularLayer.startPoint = CGPointMake(0, 0);
         _specularLayer.endPoint = CGPointMake(0, 1);
-        _specularLayer.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
-                                  (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+        _specularLayer.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor,
+                                  (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
                                   (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor];
         _specularLayer.locations = @[@0.0, @0.55, @1.0];
         [_effectView.contentView.layer addSublayer:_specularLayer];
@@ -217,6 +234,7 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    _fillLayer.frame = b;
     _tintLayer.frame = b;
     _specularLayer.frame = CGRectMake(0, 0, b.size.width, MIN(b.size.height, 56));
     _rimLayer.frame = b;
@@ -224,20 +242,22 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:_cornerRadius].CGPath;
     [CATransaction commit];
 
-    // 每次布局按主题刷新 tint 颜色（深浅色切换后即时生效）
-    // [v11] 深色模式必须叠加「压暗层」：ultraThin 材质几乎全透，
-    // 亮色游戏画面（如光遇白天场景）透上来后白字对比度不足，肉眼就是"文字看不清"。
-    // accent 提供品牌色，黑色 0.44/0.30 负责把背景压下去，同时保留玻璃的透光感。
+    // 每次布局按主题刷新（深浅色切换后即时生效）
+    // v12：fill 是实色底（保证文字对比度），tint 只保留一点品牌色，
+    // 高光收窄到顶部 1px 的镜面带 —— 玻璃感来自模糊边缘 + 高光 + 描边，而不是"透"。
     BOOL dark = [H5GGTheme isDark];
+    _fillLayer.backgroundColor = [H5GGTheme panelFill].CGColor;
     _tintLayer.colors = dark
-        ? @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.20].CGColor,
-            (id)[UIColor colorWithWhite:0.01 alpha:0.44].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.30].CGColor]
-        : @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.10].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor];
+        ? @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.16].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.030].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.10].CGColor]
+        : @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.07].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.02].CGColor];
     _tintLayer.locations = @[@0.0, @0.55, @1.0];
-    _specularLayer.hidden = !dark;
+    _specularLayer.hidden = NO;
+    _rimLayer.borderColor = (dark ? [UIColor colorWithWhite:1.0 alpha:0.20]
+                                  : [UIColor colorWithWhite:1.0 alpha:0.75]).CGColor;
 }
 
 @end
@@ -323,14 +343,40 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
 // 竖屏底部浮动 Tab 的预留高度（页面自己排版时用）
 static inline CGFloat H5GGTabReserve(CGSize s) { return s.width > s.height ? 6.0 : 54.0; }
 
-static UIColor* H5GGAdaptiveText(UIColor* bg)
+// WCAG 相对亮度 / 对比度：按"与面板底色合成后的实际颜色"选黑或白前景，
+// 而不是靠 RGB 平均值猜。v11 的 0.299R+0.587G+0.114B 是感知亮度，
+// 对紫/青这类高饱和色误判严重（白字放上去刚好糊成一片）。
+static inline CGFloat H5GGChannelLum(CGFloat c)
+{
+    return (c <= 0.03928) ? c / 12.92 : powf((c + 0.055) / 1.055, 2.4f);
+}
+
+static inline CGFloat H5GGRelLum(UIColor* c)
 {
     CGFloat r = 0, g = 0, b = 0, a = 0;
-    if ([bg getRed:&r green:&g blue:&b alpha:&a]) {
-        CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        return lum > 0.62 ? [UIColor colorWithWhite:0.10 alpha:1.0] : [UIColor whiteColor];
-    }
-    return [UIColor whiteColor];
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) return 0.0;
+    return 0.2126 * H5GGChannelLum(r) + 0.7152 * H5GGChannelLum(g) + 0.0722 * H5GGChannelLum(b);
+}
+
+static UIColor* H5GGAdaptiveText(UIColor* bg)
+{
+    if (!bg) return [H5GGTheme text];
+    UIColor* base = [H5GGTheme panelFill];
+    CGFloat br = 0, bgc = 0, bb = 0, ba = 0, fr = 0, fg = 0, fb = 0, fa = 0;
+    if (![bg getRed:&br green:&bgc blue:&bb alpha:&ba]) return [H5GGTheme text];
+    if (![base getRed:&fr green:&fg blue:&fb alpha:&fa]) return [H5GGTheme text];
+    // 半透明色先与面板底色合成，得到真实观感
+    CGFloat a = ba + fa * (1 - ba);
+    if (a <= 0.001) return [H5GGTheme text];
+    CGFloat r = (br * ba + fr * fa * (1 - ba)) / a;
+    CGFloat g = (bgc * ba + fg * fa * (1 - ba)) / a;
+    CGFloat b = (bb * ba + fb * fa * (1 - ba)) / a;
+    CGFloat L = 0.2126 * H5GGChannelLum(r) + 0.7152 * H5GGChannelLum(g) + 0.0722 * H5GGChannelLum(b);
+
+    CGFloat whiteRatio = 1.05 / (L + 0.05);
+    CGFloat blackRatio = (L + 0.05) / 0.05;
+    if (whiteRatio >= blackRatio) return [UIColor whiteColor];
+    return [UIColor colorWithWhite:0.055 alpha:1.0];
 }
 
 static UIButton* H5GGBtn(NSString* title, UIColor* bg, CGFloat h)
@@ -342,15 +388,16 @@ static UIButton* H5GGBtn(NSString* title, UIColor* bg, CGFloat h)
     b.titleLabel.minimumScaleFactor = 0.62;
     b.titleLabel.numberOfLines = 1;
     b.backgroundColor = bg ?: [H5GGTheme card2];
+    // 前景色按实际底色对比度自动取黑/白（浅色主题的 card2 上不会再出现白字）
     [b setTitleColor:H5GGAdaptiveText(b.backgroundColor) forState:UIControlStateNormal];
     b.layer.cornerRadius = MIN(9.0, h * 0.32);
     b.layer.masksToBounds = YES;
     b.layer.borderWidth = 0.5;
-    b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    b.layer.borderColor = [H5GGTheme separator].CGColor;
     // 轻微上高光，按钮也有玻璃质感
     CAGradientLayer* hl = [CAGradientLayer layer];
     hl.name = @"h5ggBtnHL";
-    hl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.14].CGColor,
+    hl.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
                   (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
     hl.frame = CGRectMake(0, 0, 200, h * 0.55);
     [b.layer insertSublayer:hl atIndex:0];
@@ -419,9 +466,10 @@ static UITextField* H5GGFld(NSString* placeholder, CGFloat h)
 {
     _on = on;
     self.backgroundColor = on ? [H5GGTheme accent] : [H5GGTheme card2];
-    [self setTitleColor:(on ? [UIColor whiteColor] : [H5GGTheme text]) forState:UIControlStateNormal];
+    [self setTitleColor:(on ? [UIColor whiteColor] : H5GGAdaptiveText([H5GGTheme card2]))
+               forState:UIControlStateNormal];
     self.layer.borderColor = on ? [[H5GGTheme accent2] colorWithAlphaComponent:0.7].CGColor
-                                : [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+                                : [H5GGTheme separator].CGColor;
     self.layer.borderWidth = on ? 1.0 : 0.5;
     self.layer.shadowColor = [H5GGTheme accent].CGColor;
     self.layer.shadowOpacity = on ? 0.45 : 0.0;
@@ -449,7 +497,6 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
 @interface H5GGNativeToast : UIView
 + (void)show:(NSString*)text;
 @end
-
 @implementation H5GGNativeToast
 + (void)show:(NSString*)text
 {
@@ -493,6 +540,11 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
         }];
     });
 }
+@end
+
+// 供 h5gg.h 调用（该文件在本文件之前 include，不能直接引用 H5GGNativeToast）
+@implementation H5GGToastProxy
++ (void)show:(NSString*)text { [H5GGNativeToast show:text]; }
 @end
 
 // ===========================================================================
@@ -756,17 +808,33 @@ static H5GGChip* H5GGMakeChip(NSString* title, CGFloat h)
 + (void)showWithValue:(NSString*)value type:(NSString*)type range:(NSString*)range
            completion:(void (^)(NSString*, NSString*, NSString*))completion
 {
+    // 记住上次输入：邻近搜索经常要"换个类型/换个范围再试一次"，
+    // 每次都退回默认值会让人以为按钮失灵。
+    static NSString* lastValue = nil;
+    static NSString* lastType = nil;
+    static NSString* lastRange = nil;
+
     H5GGOnMain(^{
         UIWindow* host = H5GGAlertHostWindow();
         if (!host) return;
         H5GGNearbySheet* sheet = [[H5GGNearbySheet alloc] initWithFrame:host.bounds];
         sheet.onConfirm = completion;
-        sheet.selType = type.length ? type : @"I32";
-        sheet.valueField.text = value ?: @"";
-        sheet.rangeField.text = range.length ? range : @"0x100";
+        NSString* t = type.length ? type : (lastType.length ? lastType : @"I32");
+        NSString* r = range.length ? range : (lastRange.length ? lastRange : @"0x100");
+        NSString* v = value.length ? value : (lastValue ?: @"");
+        sheet.selType = t;
+        sheet.valueField.text = v;
+        sheet.rangeField.text = r;
         [host addSubview:sheet];
         [host bringSubviewToFront:sheet];
         [sheet refreshChips];
+
+        // 记录（供下一次打开回填）
+        void (^orig)(NSString*, NSString*, NSString*) = completion;
+        sheet.onConfirm = ^(NSString* vv, NSString* tt, NSString* rr) {
+            lastValue = [vv copy]; lastType = [tt copy]; lastRange = [rr copy];
+            if (orig) orig(vv, tt, rr);
+        };
     });
 }
 
