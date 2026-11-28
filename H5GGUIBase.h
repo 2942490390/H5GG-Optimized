@@ -133,10 +133,14 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
             return (UIVisualEffect*)g;
         } @catch (NSException* e) { }
     }
-    // 旧系统：ultraThin 才是"透"的材质；thin/material 在深色底上几乎等于纯色板
-    if (@available(iOS 13.0, *))
-        return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
+    // 旧系统：ultraThin 才是"透"的材质；thin/material 在深色底上几乎等于纯色板。
+    // 注意浅色主题必须用 Light 材质 —— 之前写死 Dark，浅色下永远是一块深玻璃。
+    if (@available(iOS 13.0, *)) {
+        return [UIBlurEffect effectWithStyle:[H5GGTheme isDark]
+               ? UIBlurEffectStyleSystemUltraThinMaterialDark
+               : UIBlurEffectStyleSystemUltraThinMaterialLight];
+    }
+    return [UIBlurEffect effectWithStyle:[H5GGTheme isDark] ? UIBlurEffectStyleDark : UIBlurEffectStyleLight];
 }
 
 // 玻璃：模糊 + 彩色 tint + 顶部镜面高光 + 细描边 + 柔和外阴影
@@ -148,6 +152,9 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
 @property (nonatomic, strong) CAGradientLayer* rimLayer;
 @property (nonatomic, assign) CGFloat cornerRadius;
 @property (nonatomic, assign) BOOL showShadow;
+// 0 = 用主题默认（不透明底，保证对比度）；
+// >0 = 指定填充透明度，Tab 栏这种"要看得见玻璃"的地方用它把底放透。
+@property (nonatomic, assign) CGFloat fillAlpha;
 @end
 
 @implementation H5GGGlassView
@@ -159,6 +166,7 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
         self.opaque = NO;
         _cornerRadius = 18;
         _showShadow = YES;
+        _fillAlpha = 0;
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:H5GGMakeGlassEffect(YES)];
         _effectView.userInteractionEnabled = YES;
@@ -246,7 +254,9 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
     // v12：fill 是实色底（保证文字对比度），tint 只保留一点品牌色，
     // 高光收窄到顶部 1px 的镜面带 —— 玻璃感来自模糊边缘 + 高光 + 描边，而不是"透"。
     BOOL dark = [H5GGTheme isDark];
-    _fillLayer.backgroundColor = [H5GGTheme panelFill].CGColor;
+    UIColor* fill = [H5GGTheme panelFill];
+    if (_fillAlpha > 0.001) fill = [fill colorWithAlphaComponent:_fillAlpha];
+    _fillLayer.backgroundColor = fill.CGColor;
     _tintLayer.colors = dark
         ? @[(id)[[H5GGTheme accent] colorWithAlphaComponent:0.16].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.030].CGColor,

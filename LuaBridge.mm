@@ -249,6 +249,10 @@ static NSDictionary* H5GGProfileSky79(void)
 - (uint64_t)imageHeaderForIndex:(int)index;
 @end
 
+@interface H5GGLuaBridge (PrivateLayoutProbe)
+- (BOOL)probeStateLayout:(void*)L;
+@end
+
 @implementation H5GGLuaBridge
 
 + (instancetype)sharedBridge
@@ -793,6 +797,7 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
         return NO;
     }
     void* L = (void*)(uintptr_t)_luaState;
+    if (![self probeStateLayout:L]) return NO;
     int top = _gettop(L);
     _getglobal(L, "game");
     int ty = _luaType(L, -1);
@@ -800,6 +805,48 @@ static BOOL H5GGLooksLikeLuaState(uint64_t addr, mach_port_t port)
     BOOL ok = ty > H5GG_LUA_TNIL;
     _lastError = ok ? @"" : @"该 lua_State 中不存在 game 全局（可能不是游戏主状态）";
     return ok;
+}
+
+// [v13] 从《光遇》注入源码学来的结构校验：
+//   lua_State 只靠"能不能读出 game 全局"来判断太弱 —— 随便一个可读指针都可能蒙对。
+//   这里按 Lua 5.2 在 arm64 上的固定布局做保守校验（type / stackSize / 指针区间）。
+//   刻意不做 stackLast 的精确等式：不同编译选项下 EXTRA_STACK 可能不同，误杀真状态
+//   比漏判更糟。其他 Lua 版本布局不同，直接跳过。
+- (BOOL)probeStateLayout:(void*)L
+{
+    if (_luaVersion != 52) return YES;
+    const uint64_t addr = (uint64_t)L;
+    if (!H5GGIsReadableRange(addr, 96)) {
+        _lastError = @"lua_State 指针不可读";
+        return NO;
+    }
+    const uint8_t* p = (const uint8_t*)L;
+    uint8_t tt = p[8];                       // CommonHeader: next(8) + tt(1)
+    if (tt != 8) {                            // LUA_TTHREAD
+        _lastError = [NSString stringWithFormat:@"lua_State 类型字节异常（%u ≠ 8）", tt];
+        return NO;
+    }
+    int stackSize = 0;
+    memcpy(&stackSize, p + 64, sizeof(int));
+    if (stackSize < 20 || stackSize > (1 << 20)) {
+        _lastError = [NSString stringWithFormat:@"lua_State 栈容量异常（%d）", stackSize];
+        return NO;
+    }
+    uint64_t top = 0, global = 0, stack = 0, stackLast = 0;
+    memcpy(&top, p + 16, 8);
+    memcpy(&global, p + 24, 8);
+    memcpy(&stack, p + 56, 8);
+    memcpy(&stackLast, p + 48, 8);
+    if (!global || !stack || !top || !stackLast ||
+        stack > top || top > stackLast + 5 * 16) {
+        _lastError = @"lua_State 栈指针区间非法";
+        return NO;
+    }
+    if (!H5GGIsReadableRange(global, 64)) {
+        _lastError = @"lua_State->global 不可读";
+        return NO;
+    }
+    return YES;
 }
 
 - (NSDictionary*)status

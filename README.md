@@ -1,4 +1,4 @@
-# H5GG (Studio UI v12 · Optimized · gglua · Host Lua Bridge)
+# H5GG (Studio UI v13 · Optimized · gglua · Host Lua Bridge)
 
 **Discuss in [Discord](https://discord.gg/FAs4MH7HMc) or [iosgods.com](https://iosgods.com/forum/595-h5gg-igamegod/)**
 
@@ -8,21 +8,35 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `12.0.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `13.0.0-studio`
 
 ## Download
 
-Latest: **[v12.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v12.0.0-studio)**
+Latest: **[v13.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v13.0.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb) | ~808 KB | full package — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/H5GG.dylib) | 4.1 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v12.0.0-studio/H5GG-Optimized-source.zip) | ~29 MB | complete source tree |
+| [`com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb) | ~829 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/H5GG.dylib) | 4.2 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_13.0.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/TrollStore_H5GG_13.0.0.tipa) | 2.1 MB | **TrollStore / 巨魔** — rebuilt from this dylib, not the upstream 7.9 app |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v13.0.0-studio/H5GG-Optimized-source.zip) | ~30 MB | complete source tree |
 
-MD5 (dylib / deb) is listed in `CHECKSUMS-12.0.0.txt` · full source also browsable at [tag v12.0.0-studio](https://github.com/2942490390/H5GG-Optimized/tree/v12.0.0-studio)
+MD5 / SHA-256 in `CHECKSUMS-13.0.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)**
 
-## What's new in v12
+## What's new in v13
+
+| # | Change | Detail |
+|---|---|---|
+| 1 | **gglua ≈ GameGuardian API** | `searchNumber` / `refineNumber` / `searchAddress` / `refineAddress` / `startFuzzy` / `searchFuzzy` / `searchPointer` all take the **exact Android argument order** `(text, type, encrypted, sign, from, to, limit)`. `getResults` gained all 9 parameters (address/value range, type, fractional) and now reports the **real type** instead of a hard-coded DWORD |
+| 2 | **Dead APIs made real** | `addListItems` / `getListItems` / `removeListItems` / `loadList` / `saveList` used to `return true` and do nothing; `loadResults` was an alias of `getResults`; `saveVariable` / `loadVariable` were stubs; `isVisible` always said true; `processPause/Resume/Toggle` lied. All of them now have real storage / real `task_suspend` / real serialization |
+| 3 | **New in gg** | `refineNumber`, `searchPointer`, `clearList`, `allocatePage`, `bytes`, `require`, `disasm` (graceful nil), `getActiveTab`, `showUiButton` / `hideUiButton` / `isClickedUiButton`, plus `LOAD_*` `SAVE_*` `FREEZE_*` `PROT_*` `POINTER_*` `DUMP_*` `TAB_*` `ASM_*` `EXT_*` constants |
+| 4 | **`JJSetResults`** | Load an address list back into the engine (used by `loadResults`, fuzzy and pointer search). Sorts addresses, groups them by region, so 100k items cost a dozen `mach_vm_region` calls instead of 100k |
+| 5 | **Native Liquid Glass tab bar** | iOS 26 uses the real `UIGlassEffect` (interactive, refracts the game behind it); iOS 13–25 falls back to `systemUltraThinMaterial` + specular band + 0.8 pt rim. The fallback is now **theme-aware** — light mode used to get a dark blur |
+| 6 | **Glass that can actually be seen** | The tab bar fill alpha is 0.42 instead of the 90 % panel fill, so blur/refraction is visible; everything else stays opaque for text contrast |
+| 7 | **Host-state validation** | Learned from the Sky injection source: `probeStateLayout:` checks `tt == LUA_TTHREAD`, `stackSize`, `stack ≤ top ≤ stackLast` and `global` readability before touching a foreign `lua_State` |
+| 8 | **TrollStore delivery fixed** | The `.tipa` shipped in `appstand/packages/` was the **upstream 7.9 app**, so installing it silently downgraded everything. `build_trollstore.sh` now rebuilds the app around the current dylib, re-signs it with `app.entitlements` and bumps `CFBundleShortVersionString` |
+
+## What's new in v12## What's new in v12
 
 Full root-cause write-up: **[FIXES-12.0.md](FIXES-12.0.md)**
 
@@ -207,6 +221,14 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 
   There is also [a special version for TrollStore](/appstand/packages/).
 
+> **v13 note** — the `.tipa` that used to sit in `appstand/packages/` was the upstream 7.9 app,
+> so installing it rolled everything back. Build a correct one from the current source:
+>
+> ```bash
+> ./build_ios.sh          # build/H5GG.dylib
+> ./build_trollstore.sh   # build/TrollStore_H5GG_13.0.0.tipa (re-signs app + swaps dylib)
+> ```
+
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
 
 1. support invoke any C/C++/Objective-C function (without jailbroken)
@@ -251,9 +273,11 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.1 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_12.0.0-studio_iphoneos-arm.deb` | tweak package (~808 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/com.test.h5gg.optimized_13.0.0-studio_iphoneos-arm.deb` | tweak package (~829 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_13.0.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~29 MB |
-| `CHECKSUMS-12.0.0.txt` | MD5 / SHA-256 of both binaries |
+| `CHECKSUMS-13.0.0.txt` | MD5 / SHA-256 of all three packages |
+| `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
 | `FIXES-12.0.md` | v12 root-cause write-up for every reported bug |
 
 ---
