@@ -541,6 +541,25 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.base = a;
     [self.addrField resignFirstResponder];
     [self refresh];
+    [self scrollToBaseAnimated:YES];   // [v15.2] 跳转后滚动到基准高亮行
+}
+
+// [v15.2] 跳转/跨页跳转后，把基准行滚到可视中部并闪烁高亮，避免"跳了却看不到"
+- (void)scrollToBaseAnimated:(BOOL)animated
+{
+    NSInteger row = self.beforeRows;
+    if (row >= self.rowCount) row = self.rowCount / 2;
+    NSIndexPath* ip = [NSIndexPath indexPathForRow:row inSection:0];
+    [self.table scrollToRowAtIndexPath:ip atScrollPosition:UITableViewScrollPositionMiddle animated:animated];
+    __weak H5GGMemoryVC* ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        H5GGMemoryVC* ss = ws; if (!ss) return;
+        [UIView animateWithDuration:0.25 animations:^{
+            ss.table.alpha = 0.55;
+        } completion:^(BOOL f){
+            [UIView animateWithDuration:0.25 animations:^{ ss.table.alpha = 1.0; }];
+        }];
+    });
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)tf { [self doJump]; return YES; }
@@ -678,6 +697,7 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     }
     [self syncChips];
     [self refresh];
+    [self scrollToBaseAnimated:YES];   // [v15.2] 跨页跳转后同样滚动到高亮行
 }
 
 - (void)reloadValues

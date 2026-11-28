@@ -200,6 +200,11 @@ extern h5ggEngine* h5gg;
 
     [host addSubview:self.container];
     [host bringSubviewToFront:self.container];
+
+    // [v15.2] 全窗口 HTML 运行时，悬浮球会被 container 盖住导致"长按切回"失效。
+    // 把悬浮球重新置顶，保证用户在网页里随时能长按它切回主界面。
+    UIView* ball = [host viewWithTag:0x48554747];
+    if (ball) [host bringSubviewToFront:ball];
 }
 
 - (void)pageLongPress:(UILongPressGestureRecognizer*)g
@@ -348,7 +353,7 @@ extern h5ggEngine* h5gg;
         ctx[@"h5gg"] = h5gg;
         ctx[@"window"][@"h5gg"] = h5gg;
     }
-    ctx[@"__h5gg_version"] = @"15.1";
+    ctx[@"__h5gg_version"] = @"15.2";
     ctx[@"h5gg_internel_version"] = @12.0;
 }
 

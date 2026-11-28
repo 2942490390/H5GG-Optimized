@@ -34,7 +34,9 @@ extern void showFloatWindow(bool show);
 -(instancetype)init {
     self = [super initWithFrame:CGRectMake(20, 25, 50, 50)];
     if (self) {
-        
+        // [v15.2] 固定 tag，便于全屏 HTML Runner 把悬浮球重新置顶（长按切回主界面）
+        self.tag = 0x48554747;   // 'HUGG'
+        self.userInteractionEnabled = YES;
         self.clipsToBounds = YES;
         self.layer.cornerRadius = self.frame.size.width / 2;
         

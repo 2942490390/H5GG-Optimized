@@ -123,10 +123,41 @@ void showFloatWindow(bool show);
 {
     if (selectedIndex < 0 || selectedIndex >= (NSInteger)self.items.count) return;
     BOOL changed = (_selectedIndex != selectedIndex);
+    NSInteger old = _selectedIndex;
     _selectedIndex = selectedIndex;
     [self updateStyles];
-    [self setNeedsLayout];
+    if (changed) {
+        // [v15.2] 选中指示胶囊滑动动画（液态玻璃随动观感），不再瞬间跳位
+        CGRect target = [self pillFrameForIndex:selectedIndex];
+        if (old >= 0) {
+            [UIView animateWithDuration:0.32 delay:0
+                usingSpringWithDamping:0.72 initialSpringVelocity:0.6
+                options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
+                animations:^{ self.pill.frame = target; } completion:nil];
+        } else {
+            self.pill.frame = target;
+        }
+    } else {
+        [self setNeedsLayout];
+    }
     if (changed && self.onSelect) self.onSelect(selectedIndex);
+}
+
+// [v15.2] 计算某个 index 的胶囊目标位置（layout 与滑动动画共用）
+- (CGRect)pillFrameForIndex:(NSInteger)idx
+{
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    NSInteger n = self.items.count;
+    if (!n) return CGRectZero;
+    if (!self.vertical) {
+        CGFloat iw = w / n;
+        CGFloat pw = MAX(34.0, iw - 12);
+        return CGRectMake(idx * iw + (iw - pw) / 2, 3, pw, h - 6);
+    } else {
+        CGFloat ih = MIN(46.0, (h - 6) / (CGFloat)n);
+        CGFloat top = (h - ih * n) / 2.0;
+        return CGRectMake(3, top + idx * ih + 2, w - 6, ih - 4);
+    }
 }
 
 - (void)updateStyles
@@ -161,8 +192,7 @@ void showFloatWindow(bool show);
             iv.frame = CGRectMake((iw - 19) / 2, 5, 19, 19);
             lab.frame = CGRectMake(0, h - 15, iw, 12);
         }
-        CGFloat pw = MAX(34.0, iw - 12);
-        self.pill.frame = CGRectMake(self.selectedIndex * iw + (iw - pw) / 2, 3, pw, h - 6);
+        self.pill.frame = [self pillFrameForIndex:self.selectedIndex];
     } else {
         CGFloat ih = MIN(46.0, (h - 6) / (CGFloat)n);
         CGFloat top = (h - ih * n) / 2.0;
@@ -174,7 +204,7 @@ void showFloatWindow(bool show);
             iv.frame = CGRectMake((w - 18) / 2, (ih - 29) / 2, 18, 18);
             lab.frame = CGRectMake(0, (ih - 29) / 2 + 18, w, 11);
         }
-        self.pill.frame = CGRectMake(3, top + self.selectedIndex * ih + 2, w - 6, ih - 4);
+        self.pill.frame = [self pillFrameForIndex:self.selectedIndex];
     }
     self.pill.layer.cornerRadius = self.pill.bounds.size.height / 2.0;
 }
@@ -594,7 +624,9 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // [v11] 邻近搜索：数值 / 类型 / 范围 三段式，不再隐式沿用主输入框
 - (void)showNearbySheet {
     __weak H5GGSearchVC* ws = self;
-    [H5GGNearbySheet showWithValue:self.valueField.text ?: @""
+    // [v15.2] 临近搜索的数值必须独立于精确搜索框：首开为空，之后记住上次临近输入。
+    // 旧版传 self.valueField.text（精确搜索值）导致弹窗永远显示精确值，无法体现"上次临近值"。
+    [H5GGNearbySheet showWithValue:nil
                               type:self.currentType
                              range:nil
                         completion:^(NSString* value, NSString* type, NSString* range) {
@@ -1665,6 +1697,10 @@ static H5GGTabBarController* gTabController = nil;
 
 static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
 {
+    // [v15.2] 首次安装时恢复持久化的主题选择（后续重建不再覆盖）
+    static dispatch_once_t onceTheme;
+    dispatch_once(&onceTheme, ^{ [H5GGTheme loadSavedStyle]; });
+
     gTabController = rootVC;
     win.rootViewController = rootVC;
     if (@available(iOS 9.0, *)) [rootVC loadViewIfNeeded];
