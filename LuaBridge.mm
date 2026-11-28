@@ -1142,22 +1142,28 @@ static BOOL H5GGTextSectionRange(uint64_t header, uint64_t* outStart, uint64_t* 
     return NO;
 }
 
-// loadstring 专用判据：真正的 luaL_loadstring 会 adr 引用自身内部的静态 reader(getS)。
-// 其余同形代码（如 luaL_loadfilex 变体）没有这一自引用，据此唯一区分。
+// loadstring 专用判据：真正的 luaL_loadstring 会用 adr 取**位于本函数之前**的静态
+// reader(getS)，并把 `mov x2, sp`（lua_load 的 ud 参数）紧跟在后面。
+// 0.16.8 实测该函数序言在 3 处同形代码中出现（0x2AB5878 / 0x2CA8CC4 / 0x2CF4A94），
+// 前两处是别的 loader 变体，既没有指向自身的 adr，也没有 mov x2,sp —— 据此唯一确定。
+// [v15.6] 判据收紧：只认 `adr x1`（旧实现任何 Rd 都收），且必须向前引用 + 紧随 mov x2,sp。
 static BOOL H5GGHasInternalAdr(uint64_t entry, uint64_t textStart, uint64_t textSize)
 {
     if (!entry || entry + 0x40 > textStart + textSize) return NO;
     const uint8_t* base = (const uint8_t*)(uintptr_t)entry;
     for (uint64_t k = 0; k < 0x40; k += 4) {
         uint32_t w = *(const uint32_t*)(base + k);
-        if ((w & 0x9F000000) != 0x10000000) continue;   // ADR（非 ADRP）
+        if ((w & 0x9F00001F) != 0x10000001) continue;   // ADR x1（Rd 必须为 1）
         int64_t immlo = (w >> 29) & 3;
         int64_t immhi = (w >> 5) & 0x7FFFF;
         int64_t imm = (immhi << 2) | immlo;
         if (imm & (1 << 20)) imm -= (1 << 21);
         int64_t tgt = (int64_t)(entry + k) + imm;
-        int64_t delta = tgt - (int64_t)entry;
-        if (delta > -0x100 && delta < 0x40) return YES;
+        if (tgt >= (int64_t)entry) continue;            // reader 必须在本函数之前
+        // 紧随其后（允许 1~2 条 nop 填充）必须是 mov x2, sp
+        for (uint64_t j = k + 4; j <= k + 12; j += 4) {
+            if (*(const uint32_t*)(base + j) == 0x910003E2) return YES;
+        }
     }
     return NO;
 }

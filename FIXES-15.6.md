@@ -130,8 +130,25 @@ local ok,t = pcall(type, game); if ok then return t end; return 'ERR:'..tostring
 `核心` 只统计真正必需的 5 个（gettop/settop/tolstring/loadstring/pcall），
 `resolved/12` 仅作参考，不再作为可用性门槛。
 
-### 5. 链路诊断（这次能一眼定位）
+### 5. `luaL_loadstring` 判据收紧：3 处同形代码只剩 1 个
 
+`luaL_loadstring` 的序言特征（`sub sp,#0x30` / `mov x19,x1` / `mov x20,x0` / `mov x0,x1`）
+在 0.16.8 里命中 **3 处**：
+
+| 入口 | 真实身份 | 有 `adr x1`？ | 后随 `mov x2,sp`？ |
+|---|---|---|---|
+| `0x2AB5878` | 另一 loader 变体（`mov w1,#0` + 自有 `bl`） | 无 | 无 |
+| `0x2CA8CC4` | 带统计计数的 loader（`mov w8,#0x5fffff`） | 无 | 无 |
+| `0x2CF4A94` | **真正的 luaL_loadstring** | `adr x1,#0x2cf4a64`（entry-0x30） | 有 |
+
+旧判据只要求「函数体内出现任意 `adr` 且落点靠近入口」，3 个候选全过 → `counts=3 ≠ 1`
+→ 特征结果被整体丢弃。**在没有任何 profile 的场景下，`loadstring` 因此永远为 0，
+`canRun` 直接为假，整条执行链全废** —— 这是「换版本后彻底不能用」的隐藏死因。
+
+新判据三条同时成立才认：`adr` 的 `Rd` 必须是 `x1`、落点必须在本函数**之前**、
+且其后 8 字节内必须出现 `mov x2, sp`（`lua_load` 的 `ud` 参数）。实测三选一，唯一命中。
+
+### 6. 链路诊断（这次能一眼定位）
 新增 `diag` 字段，直接显示在状态区：
 
 ```
