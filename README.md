@@ -8,20 +8,29 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.3.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.4.0-studio`
 
 ## Download
 
-Latest: **[v15.3.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.3.0-studio)**
+Latest: **[v15.4.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.4.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_15.3.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.3.0-studio/com.test.h5gg.optimized_15.3.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.3.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`TrollStore_H5GG_15.3.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.3.0-studio/TrollStore_H5GG_15.3.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.3.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
+| [`com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_15.4.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/TrollStore_H5GG_15.4.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.4.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
 
-MD5 / SHA-256 in `CHECKSUMS-15.3.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.3.md](FIXES-15.3.md)**
+MD5 / SHA-256 in `CHECKSUMS-15.4.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.4.md](FIXES-15.4.md)**
+
+## What's new in v15.4
+
+- **Lua bridge crash root cause fixed**: `pcallk` in the built-in profile pointed at `0x1DA59D4`, which disassembles to `ldp x20,x19,[sp],#0x20; ret` — a function *tail*, not an entry. Calling it destroyed the caller's stack frame, corrupting the game's `MainThread` state. The real `lua_pcallk` is `0x2CF217C` (verified by its `LUA_REGISTRYINDEX` branch, `ci->u.c.k/ctx` stores and `luaD_pcall` call). `lua_callk` = `0x2CF20DC`.
+- **`lua_State` layout corrected**: Sky removed upstream's `lu_byte status`, shifting every later member by 8 bytes. `stacksize` lives at **+0x50** (old code read +0x40 = `end_ci`, so healthy states were rejected as "stack size abnormal"). `top` +0x10, `l_G` +0x18, `ci` +0x20, `errorJmp` +0x78.
+- **Per-function machine-code verification**: 5 signatures (gettop 28B, settop 24B, pcallk 32B, tolstring 24B, loadstring 28B + internal `adr`) proven unique across the whole 60MB `__text`. Any address is byte-checked before use; mismatch voids it and shows "⚠ offset stale" instead of crashing.
+- **Runtime self-healing**: when a profile goes stale (RVA shifts after a game update), the bridge re-identifies those functions from their signatures alone. No hardcoded RVA required.
+- **Version detection de-ambiguated**: `containsString:@"0.16"` mis-matched `"sky-0.16.8"` as 0.16.2; now reads the profile's numeric `versionRVA`.
+- **New profile `sky-0.16.8`** (verified against `Sky-iOS-Gold`, 79.8MB, 2026-11-24). `sky-0.16` now maps to 0.16.8.
 
 ## What's new in v15.3
 
@@ -264,7 +273,7 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 >
 > ```bash
 > ./build_ios.sh          # build/H5GG.dylib
-> ./build_trollstore.sh   # build/TrollStore_H5GG_15.3.0.tipa (re-signs app + swaps dylib)
+> ./build_trollstore.sh   # build/TrollStore_H5GG_15.4.0.tipa (re-signs app + swaps dylib)
 > ```
 
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
@@ -302,7 +311,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.3.0-studio_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -311,12 +320,12 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.2 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_15.3.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
-| `build/TrollStore_H5GG_15.3.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
+| `build/com.test.h5gg.optimized_15.4.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_15.4.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~41 MB |
-| `CHECKSUMS-15.3.0.txt` | MD5 / SHA-256 of all four packages |
+| `CHECKSUMS-15.4.0.txt` | MD5 / SHA-256 of all four packages |
 | `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
-| `FIXES-15.3.md` | v15 root-cause write-up for every reported bug |
+| `FIXES-15.4.md` | v15 root-cause write-up for every reported bug |
 
 ---
 
