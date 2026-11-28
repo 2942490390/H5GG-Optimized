@@ -8,22 +8,33 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.5.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `15.6.0-studio`
 
 ## Download
 
-Latest: **[v15.5.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.5.0-studio)**
+Latest: **[v15.6.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v15.6.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`TrollStore_H5GG_15.5.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/TrollStore_H5GG_15.5.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.5.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
+| [`com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.6.0-studio/com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.6.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_15.6.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.6.0-studio/TrollStore_H5GG_15.6.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v15.6.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
 
-MD5 / SHA-256 in `CHECKSUMS-15.5.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.5.md](FIXES-15.5.md)**
+MD5 / SHA-256 in `CHECKSUMS-15.6.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-15.6.md](FIXES-15.6.md)**
 
-## What's new in v15.5
+## What's new in v15.6
+
+- **The real reason "everything is unusable" — the bridge was hostage to 12 function pointers.** 15.2–15.5 kept chasing RVAs, but all eight 0.16.8 addresses were re-verified correct by disassembly. What actually broke: signature self-healing can only recover **5** functions (`gettop`/`settop`/`tolstring`/`loadstring`/`pcallk`), while `getGlobal` and `callFunction` hard-required `getglobal`/`type`/`push*`. Result: scripts ran, but every read returned `null` and every call returned "not ready".
+- **Execute chain reduced to 5 functions — the rest is synthesised in Lua.** `getGlobal` now runs `local v=name; ... return tostring(v)`; `callFunction` runs `pcall(f, args...)` with host-side argument serialisation (`BOOL`→`true/false`, numbers `%.17g` with `nan/inf` clamped, strings in `[==[ ]==]`, `NSNull`→`nil`). Missing `getglobal`/`push*` no longer matters; when present, the native fast path is still used.
+- **Coroutines normalised to the main state via a three-way self-consistency check.** `lua_pushthread` disassembly pins `global_State->mainthread` at **+0xF0**, giving `L →(+0x18) g →(+0xF0) mt` with `mt →(+0x18) g` and `mt.tt==8`. Anything failing that is a fake object; anything passing resolves to the real main state regardless of which coroutine the scan found. No RVA involved.
+- **Bind only after actually running something.** Each candidate executes `pcall(type, game)` on the game thread: `table` → confirmed main state; `nil` (pre-scene) → still bound with an honest warning; failure → next candidate. `validateCurrentState` uses the same test instead of silently passing.
+- **Honest metrics + chain diagnostics.** The old `核心 2/7 · 函数 2/12` made working builds look broken. The header now reads `能力 3/3（执行✓ 读全局✓ 调用✓）`, and a `diag` line exposes `hdr` / `__text` range / per-signature hit counts / final mask, plus a `state 自检` line per candidate — one screenshot is enough to tell "locate failed" from "scan failed" from "execute failed".
+
+See [FIXES-15.6.md](FIXES-15.6.md) for the full disassembly evidence and the three root causes.
+
+
+## What's new in v15.5 (superseded by v15.6)
 
 - **Signature-offset sign bug fixed — the reason v15.4 reported "2/12 functions"**: a single `entryDelta` field was consumed by two code paths with opposite conventions (`entry + delta` when validating, `hit + delta` when scanning). Measured on 0.16.8, `settop`'s signature starts at entry **+4** and `tolstring`'s at **+0x10**, yet the table said `-4` / `-16`. Only the two zero-offset entries (`gettop`, `pcallk`) could ever pass — exactly the "core 2/7" in the report. Replaced with a one-way `sigOffset` (always ≥ 0).
 - **No more collateral wipe**: a failed `settop` check used to null out `loadstring` / `getglobal` / `type` "by association". Every function is now verified independently and failure only voids itself; the signature scan runs unconditionally and **overrides** any profile RVA when it hits exactly once.
@@ -277,7 +288,7 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 >
 > ```bash
 > ./build_ios.sh          # build/H5GG.dylib
-> ./build_trollstore.sh   # build/TrollStore_H5GG_15.5.0.tipa (re-signs app + swaps dylib)
+> ./build_trollstore.sh   # build/TrollStore_H5GG_15.6.0.tipa (re-signs app + swaps dylib)
 > ```
 
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
@@ -315,7 +326,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -324,12 +335,12 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.2 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_15.5.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
-| `build/TrollStore_H5GG_15.5.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
+| `build/com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_15.6.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~41 MB |
-| `CHECKSUMS-15.5.0.txt` | MD5 / SHA-256 of all four packages |
+| `CHECKSUMS-15.6.0.txt` | MD5 / SHA-256 of all four packages |
 | `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
-| `FIXES-15.5.md` | v15 root-cause write-up for every reported bug |
+| `FIXES-15.6.md` | v15 root-cause write-up for every reported bug |
 
 ---
 

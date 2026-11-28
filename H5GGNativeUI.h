@@ -1019,8 +1019,9 @@ static dispatch_queue_t H5GGSearchQueue(void)
             ok = [h5gg luaBridgeInit:@"auto"];
             if (ok) {
                 NSDictionary* st = [h5gg luaBridgeStatus];
-                NSInteger n = [st[@"resolved"] integerValue];
-                msg = [NSString stringWithFormat:@"已解析 %ld/12 个函数（来源 %@）", (long)n, st[@"symbolSource"] ?: @"?"];
+                // [v15.6] 用能力口径汇报，不再用容易误读的「N/12 个函数」
+                msg = [NSString stringWithFormat:@"就绪：能力 %@（来源 %@）",
+                       st[@"capabilities"] ?: @"0/3", st[@"symbolSource"] ?: @"?"];
                 // [v15.5] 函数就绪但还没绑定 lua_State 时自动扫一次：旧版要求用户
                 // 依次点「初始化 → 扫描 → 设置State → 验证」，任一步漏掉就「全不可用」。
                 if ([st[@"state"] isEqualToString:@"0x0"]) {
@@ -1181,16 +1182,28 @@ static dispatch_queue_t H5GGSearchQueue(void)
     NSString* srcTag = @"";
     if ([src isEqualToString:@"signature"])      srcTag = @" · 特征自愈";
     else if ([src isEqualToString:@"mismatch"])  srcTag = @" · ⚠偏移失效";
-    NSString* line1 = [NSString stringWithFormat:@"核心 %@/%@ · 函数 %@/%@ · %@ · Lua %@%@",
-                       st[@"coreResolved"] ?: @0, st[@"coreTotal"] ?: @7,
+    // [v15.6] 首行改为「能力」口径：能否执行 / 读全局 / 调用，才是用户真正关心的。
+    // 旧版显示「核心 6/7 · 函数 5/12」时，功能其实已经可用，却被误读成故障。
+    NSString* caps = st[@"capabilities"] ?: @"0/3";
+    NSString* line1 = [NSString stringWithFormat:@"能力 %@（执行%@ 读全局%@ 调用%@） · 函数 %@/%@ · %@ · Lua %@%@",
+                       caps,
+                       [st[@"canExecute"] boolValue] ? @"✓" : @"✗",
+                       [st[@"canReadGlobal"] boolValue] ? @"✓" : @"✗",
+                       [st[@"canCallFunction"] boolValue] ? @"✓" : @"✗",
                        st[@"resolved"] ?: @0, st[@"resolvedTotal"] ?: @12,
                        profile, st[@"luaVersion"] ?: @"auto", srcTag];
-    NSString* line2 = [NSString stringWithFormat:@"state %@ · pid %@ · helper %@",
+    NSString* line2 = [NSString stringWithFormat:@"核心 %@/%@ · state %@ · pid %@ · helper %@",
+                       st[@"coreResolved"] ?: @0, st[@"coreTotal"] ?: @5,
                        st[@"state"] ?: @"0x0", st[@"pid"] ?: @0,
                        [st[@"helpersInstalled"] boolValue] ? @"已装" : @"未装"];
-    self.statusLabel.text = err.length
-        ? [NSString stringWithFormat:@"%@\n%@\n⚠ %@", line1, line2, err]
-        : [NSString stringWithFormat:@"%@\n%@", line1, line2];
+    NSString* line3 = [st[@"bootstrap"] boolValue] ? @"自举模式：读全局/调用已由核心函数合成" : @"";
+    NSMutableArray* lines = [NSMutableArray arrayWithObjects:line1, line2, nil];
+    if (line3.length) [lines addObject:line3];
+    if (err.length) [lines addObject:[NSString stringWithFormat:@"⚠ %@", err]];
+    NSString* plog = st[@"pickLog"];
+    if ([plog isKindOfClass:NSString.class] && plog.length)
+        [lines addObject:[NSString stringWithFormat:@"state 自检: %@", plog]];
+    self.statusLabel.text = [lines componentsJoinedByString:@"\n"];
 }
 
 - (void)layoutContent {
