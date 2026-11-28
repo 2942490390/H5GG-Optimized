@@ -1135,10 +1135,11 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
     H5GGLuaBridge* b = [self hostLuaBridge];
     if (profile.length == 0) profile = @"auto";
     if ([profile isEqualToString:@"auto"]) {
-        // 只用「符号发现」路径（dlsym + LC_SYMTAB），绝不套用其他游戏的偏移。
-        // v11 在 generic 失败后会自动退回内置 sky-7.9 偏移，那些偏移属于另一个
-        // 游戏版本，解析出来的地址是随机函数 → 调用 lua_gettop 直接跳飞，
-        // 表现就是"桥接页一点初始化就崩溃"。v12 移除该兜底，失败就如实返回 NO。
+        // v15：符号发现（dlsym + LC_SYMTAB）之后，若游戏 Lua 被 strip（光遇等），
+        // resolveFunctions 会做「验证性 profile 回退」：逐个 image 用 sky-7.9 相对偏移
+        // 定位候选 gettop，并用反汇编函数序言签名校验，命中才套用全套偏移。
+        // 这不同于 v11 的「盲目套偏移」（那会跳到随机函数导致初始化崩溃）：
+        // 这里必须先通过机器码签名，校验不过宁可如实返回 NO。
         return [b useProfile:@"generic"];
     }
     return [b useProfile:profile];

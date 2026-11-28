@@ -577,13 +577,13 @@ static NSString* GGJSEscape(NSString* s)
     GG_CONST("ASM_ARM64", 4);
     GG_CONST("ANDROID_SDK_INT", 0);   // iOS：没有 Android SDK，脚本据此走兼容分支
 
-    lua_pushinteger(L, 14000); lua_setfield(L, -2, "BUILD");
+    lua_pushinteger(L, 15000); lua_setfield(L, -2, "BUILD");
     lua_pushstring(L, H5GG_VERSION_STR); lua_setfield(L, -2, "VERSION");
     // [v11] gg.VERSION 是字符串常量，脚本里常见的 gg.version() 会因为取到 nil 而报
     // "attempt to call a nil value (field 'version')"；补一个同名函数兼容两种写法。
     GG_REG("version", gg_version);
     GG_REG("getVersion", gg_version);
-    lua_pushinteger(L, 14000); lua_setfield(L, -2, "VERSION_INT");
+    lua_pushinteger(L, 15000); lua_setfield(L, -2, "VERSION_INT");
     lua_pushstring(L, [NSBundle.mainBundle.bundleIdentifier UTF8String] ?: "com.test.h5gg");
     lua_setfield(L, -2, "PACKAGE");
 
@@ -1938,8 +1938,8 @@ static int gg_require(lua_State* L)
     if (need > H5GG_VERSION) {
         return luaL_error(L, "本脚本要求 H5GG %g 以上，当前 %s", need, H5GG_VERSION_STR);
     }
-    if (needBuild > 0 && needBuild > 14000) {
-        return luaL_error(L, "本脚本要求 build %d 以上，当前 14000", needBuild);
+    if (needBuild > 0 && needBuild > 15000) {
+        return luaL_error(L, "本脚本要求 build %d 以上，当前 15000", needBuild);
     }
     lua_pushboolean(L, 1);
     return 1;

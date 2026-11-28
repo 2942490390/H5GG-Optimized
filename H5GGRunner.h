@@ -348,7 +348,7 @@ extern h5ggEngine* h5gg;
         ctx[@"h5gg"] = h5gg;
         ctx[@"window"][@"h5gg"] = h5gg;
     }
-    ctx[@"__h5gg_version"] = @"14.0";
+    ctx[@"__h5gg_version"] = @"15.0";
     ctx[@"h5gg_internel_version"] = @12.0;
 }
 
@@ -410,8 +410,17 @@ extern h5ggEngine* h5gg;
     self.ctx = nil;
     if (ctx) {
         @try {
-            ctx[@"h5gg"] = nil;
-            ctx[@"window"][@"h5gg"] = nil;
+            // [v15] 从 HTML 页切回主界面时彻底断开 JS→OC 引用，避免内存泄漏：
+            // 注入的 h5gg 全局、window 上的别名、以及 setAction 注入的闭包都要清掉，
+            // 否则 UIWebView/JSContext 会通过 block 捕获链一直持有引擎与页面。
+            // 先清 window 对象内部的别名，再清顶层全局（含 window 本身）
+            JSValue* win = ctx[@"window"];
+            if (win) {
+                for (NSString* k in @[@"h5gg", @"gg", @"callH5GG"]) win[k] = nil;
+            }
+            NSArray* keys = @[@"h5gg", @"gg", @"callH5GG", @"window", @"__h5gg_openURL",
+                              @"__h5gg_close", @"__h5gg_version"];
+            for (NSString* k in keys) ctx[k] = nil;
             ctx.exceptionHandler = nil;
         } @catch (NSException* e) { }
     }

@@ -72,36 +72,70 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
     }
     return gH5GGThemeStyle == H5GGThemeStyleDark;
 }
-// 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供
-+ (UIColor*)bg      { return [self isDark] ? [UIColor colorWithRed:0.031 green:0.039 blue:0.059 alpha:1.0]
-                                            : [UIColor colorWithRed:0.949 green:0.957 blue:0.976 alpha:1.0]; }
-// 玻璃的"实体填充层"：铺在模糊之上、文字之下。
-// 这是 v12 解决"深浅色都看不清"的关键 —— ultraThin 材质几乎全透，
-// 亮色游戏画面透上来后白字对比度不足；加一层 0.90 的实色后，
-// 文字背景永远是稳定的深/浅底，对比度可计算、可保证。
-+ (UIColor*)panelFill { return [self isDark] ? [UIColor colorWithRed:0.055 green:0.067 blue:0.098 alpha:0.90]
-                                              : [UIColor colorWithWhite:0.99 alpha:0.94]; }
-+ (UIColor*)card    { return [self isDark] ? [UIColor colorWithRed:0.075 green:0.086 blue:0.122 alpha:0.94]
-                                            : [UIColor colorWithWhite:1.0 alpha:0.96]; }
-+ (UIColor*)card2   { return [self isDark] ? [UIColor colorWithRed:0.133 green:0.153 blue:0.208 alpha:0.98]
-                                            : [UIColor colorWithRed:0.898 green:0.914 blue:0.949 alpha:1.0]; }
-+ (UIColor*)row     { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055]
-                                            : [UIColor colorWithWhite:0.0 alpha:0.042]; }
-+ (UIColor*)accent  { return [UIColor colorWithRed:0.49 green:0.36 blue:0.98 alpha:1.0]; }
-+ (UIColor*)accent2 { return [self isDark] ? [UIColor colorWithRed:0.25 green:0.87 blue:0.97 alpha:1.0]
-                                            : [UIColor colorWithRed:0.05 green:0.55 blue:0.71 alpha:1.0]; }
-+ (UIColor*)danger  { return [self isDark] ? [UIColor colorWithRed:1.00 green:0.42 blue:0.47 alpha:1.0]
-                                            : [UIColor colorWithRed:0.80 green:0.13 blue:0.20 alpha:1.0]; }
-+ (UIColor*)ok      { return [self isDark] ? [UIColor colorWithRed:0.29 green:0.90 blue:0.55 alpha:1.0]
-                                            : [UIColor colorWithRed:0.05 green:0.52 blue:0.28 alpha:1.0]; }
-+ (UIColor*)warn    { return [self isDark] ? [UIColor colorWithRed:1.00 green:0.78 blue:0.34 alpha:1.0]
-                                            : [UIColor colorWithRed:0.62 green:0.40 blue:0.02 alpha:1.0]; }
-+ (UIColor*)text    { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:1.0]
-                                            : [UIColor colorWithWhite:0.043 alpha:1.0]; }
-+ (UIColor*)text2   { return [self isDark] ? [UIColor colorWithRed:0.812 green:0.847 blue:0.914 alpha:1.0]
-                                            : [UIColor colorWithRed:0.235 green:0.275 blue:0.349 alpha:1.0]; }
-+ (UIColor*)separator { return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.12]
-                                             : [UIColor colorWithWhite:0.0 alpha:0.12]; }
+// [v15] 配色重构：对齐 VansonMod 的 iOS 原生系统色体系（systemBlue/systemOrange/
+// systemGreen/systemRed + 动态 label / systemGroupedBackground）。全部使用系统动态色，
+// 深浅色由系统自动解析，不再手写紫蓝玻璃色值。优势：
+//   ① 与 iOS 原生 App / VansonMod 观感一致；② 系统保证对比度；
+//   ③ 无自定义渐变/极光叠加 → 显著减轻离屏渲染与卡顿。
+// 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供（v15 已简化为静态底色）。
++ (UIColor*)bg {
+   if (@available(iOS 13.0, *)) return [UIColor systemGroupedBackgroundColor];
+   return [self isDark] ? [UIColor colorWithWhite:0.08 alpha:1.0] : [UIColor colorWithWhite:0.95 alpha:1.0];
+}
+// 玻璃的"实体填充层"：铺在模糊之上、文字之下，保证文字对比度稳定。
++ (UIColor*)panelFill {
+   if (@available(iOS 13.0, *)) {
+       UIColor* base = [UIColor secondarySystemGroupedBackgroundColor];
+       return [base colorWithAlphaComponent:0.94];
+   }
+   return [self isDark] ? [UIColor colorWithWhite:0.11 alpha:0.94] : [UIColor colorWithWhite:0.99 alpha:0.94];
+}
++ (UIColor*)card {
+   if (@available(iOS 13.0, *)) return [UIColor secondarySystemGroupedBackgroundColor];
+   return [self isDark] ? [UIColor colorWithWhite:0.13 alpha:0.96] : [UIColor whiteColor];
+}
++ (UIColor*)card2 {
+   if (@available(iOS 13.0, *)) return [UIColor systemFillColor];
+   return [self isDark] ? [UIColor colorWithWhite:0.20 alpha:1.0] : [UIColor colorWithWhite:0.90 alpha:1.0];
+}
++ (UIColor*)row {
+   if (@available(iOS 13.0, *)) return [[UIColor systemFillColor] colorWithAlphaComponent:0.55];
+   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055] : [UIColor colorWithWhite:0.0 alpha:0.042];
+}
+// 强调色：系统蓝（VansonMod 主色）
++ (UIColor*)accent {
+   if (@available(iOS 13.0, *)) return [UIColor systemBlueColor];
+   return [UIColor colorWithRed:0.00 green:0.48 blue:1.0 alpha:1.0];
+}
+// 数值高亮：系统橙（VansonMod 里数值/地址用橙色）
++ (UIColor*)accent2 {
+   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
+   return [UIColor colorWithRed:1.0 green:0.58 blue:0.0 alpha:1.0];
+}
++ (UIColor*)danger  {
+   if (@available(iOS 13.0, *)) return [UIColor systemRedColor];
+   return [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0];
+}
++ (UIColor*)ok      {
+   if (@available(iOS 13.0, *)) return [UIColor systemGreenColor];
+   return [UIColor colorWithRed:0.20 green:0.80 blue:0.30 alpha:1.0];
+}
++ (UIColor*)warn    {
+   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
+   return [UIColor colorWithRed:0.95 green:0.60 blue:0.10 alpha:1.0];
+}
++ (UIColor*)text    {
+   if (@available(iOS 13.0, *)) return [UIColor labelColor];
+   return [self isDark] ? [UIColor whiteColor] : [UIColor colorWithWhite:0.05 alpha:1.0];
+}
++ (UIColor*)text2   {
+   if (@available(iOS 13.0, *)) return [UIColor secondaryLabelColor];
+   return [self isDark] ? [UIColor colorWithWhite:0.75 alpha:1.0] : [UIColor colorWithWhite:0.35 alpha:1.0];
+}
++ (UIColor*)separator {
+   if (@available(iOS 13.0, *)) return [UIColor separatorColor];
+   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.12];
+}
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
     return bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
 }
@@ -114,9 +148,24 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 // ===========================================================================
 // 2. 液态玻璃
 // ===========================================================================
+// [v15] 卡顿修复：UIVisualEffect 是 immutable、可被多个 UIVisualEffectView 共享的。
+// 旧版每次建玻璃都新建 UIGlassEffect + NSInvocation(setInteractive) + 反复解析类，
+// 在内存页实时刷新（每 0.5s reload 一批玻璃 cell）时造成明显掉帧甚至页面卡死。
+// 这里按 (材质类型 × 深浅 × interactive) 做进程级缓存，全程只创建一次。
 static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
 {
-    // iOS 26+ 原生 Liquid Glass
+    static NSMutableDictionary* cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+
+    BOOL dark = [H5GGTheme isDark];
+    NSString* key = [NSString stringWithFormat:@"g%d_i%d_d%d",
+                     (int)(NSClassFromString(@"UIGlassEffect") != nil), interactive ? 1 : 0, dark ? 1 : 0];
+    UIVisualEffect* cached = cache[key];
+    if (cached) return cached;
+
+    UIVisualEffect* result = nil;
+    // iOS 26+ 原生 Liquid Glass —— 只创建一次并缓存
     Class glassClass = NSClassFromString(@"UIGlassEffect");
     if (glassClass) {
         @try {
@@ -130,17 +179,22 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
                     BOOL yes = YES; [inv setArgument:&yes atIndex:2]; [inv invoke];
                 }
             }
-            return (UIVisualEffect*)g;
+            result = (UIVisualEffect*)g;
         } @catch (NSException* e) { }
     }
-    // 旧系统：ultraThin 才是"透"的材质；thin/material 在深色底上几乎等于纯色板。
-    // 注意浅色主题必须用 Light 材质 —— 之前写死 Dark，浅色下永远是一块深玻璃。
-    if (@available(iOS 13.0, *)) {
-        return [UIBlurEffect effectWithStyle:[H5GGTheme isDark]
-               ? UIBlurEffectStyleSystemUltraThinMaterialDark
-               : UIBlurEffectStyleSystemUltraThinMaterialLight];
+    if (!result) {
+        // 旧系统：systemThinMaterial 比 ultraThin 更稳、离屏开销更小，
+        // 且配 v15 系统色实底后观感足够。浅色用 Light、深色用 Dark。
+        if (@available(iOS 13.0, *)) {
+            result = [UIBlurEffect effectWithStyle:dark
+                      ? UIBlurEffectStyleSystemThinMaterialDark
+                      : UIBlurEffectStyleSystemThinMaterialLight];
+        } else {
+            result = [UIBlurEffect effectWithStyle:dark ? UIBlurEffectStyleDark : UIBlurEffectStyleLight];
+        }
     }
-    return [UIBlurEffect effectWithStyle:[H5GGTheme isDark] ? UIBlurEffectStyleDark : UIBlurEffectStyleLight];
+    if (result) cache[key] = result;
+    return result;
 }
 
 // 玻璃：模糊 + 彩色 tint + 顶部镜面高光 + 细描边 + 柔和外阴影
@@ -292,23 +346,15 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
         _base.endPoint = CGPointMake(0.9, 1);
         [self.layer addSublayer:_base];
 
+        // [v15] 卡顿修复：旧版 4 个全屏 radial gradient + 实时刷新时反复重设 colors，
+        // 是内存页滚动/刷新掉帧的主因之一。v15 对齐 iOS 原生风格，仅保留 1 个极淡
+        // 线性渐变作为玻璃折射底色，静态、不动画、不随刷新重建。
         _blobs = [NSMutableArray array];
-        NSArray* colors = @[[H5GGTheme accent], [H5GGTheme accent2],
-                            [UIColor colorWithRed:0.95 green:0.30 blue:0.62 alpha:1.0],
-                            [UIColor colorWithRed:0.20 green:0.45 blue:1.00 alpha:1.0]];
-        for (NSInteger i = 0; i < 4; i++) {
-            CAGradientLayer* g = [CAGradientLayer layer];
-            g.type = kCAGradientLayerRadial;
-            UIColor* c = colors[i % colors.count];
-            g.colors = @[(id)[c colorWithAlphaComponent:0.34].CGColor,
-                         (id)[c colorWithAlphaComponent:0.16].CGColor,
-                         (id)[c colorWithAlphaComponent:0.0].CGColor];
-            g.locations = @[@0.0, @0.45, @1.0];
-            g.startPoint = CGPointMake(0.5, 0.5);
-            g.endPoint = CGPointMake(1.0, 1.0);
-            [self.layer addSublayer:g];
-            [_blobs addObject:g];
-        }
+        CAGradientLayer* wash = [CAGradientLayer layer];
+        wash.startPoint = CGPointMake(0, 0);
+        wash.endPoint = CGPointMake(1, 1);
+        [self.layer addSublayer:wash];
+        [_blobs addObject:wash];
     }
     return self;
 }
@@ -322,25 +368,16 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _base.frame = b;
-    _base.colors = dark
-        ? @[(id)[UIColor colorWithRed:0.055 green:0.063 blue:0.098 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.090 green:0.075 blue:0.152 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.043 green:0.060 blue:0.098 alpha:1].CGColor]
-        : @[(id)[UIColor colorWithRed:0.96 green:0.96 blue:0.99 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.90 green:0.91 blue:0.98 alpha:1].CGColor,
-            (id)[UIColor colorWithRed:0.95 green:0.96 blue:0.99 alpha:1].CGColor];
+    UIColor* sysBg = [H5GGTheme bg];
+    UIColor* sysCard = [H5GGTheme card];
+    _base.colors = @[(id)sysBg.CGColor, (id)sysCard.CGColor, (id)sysBg.CGColor];
 
-    CGFloat w = b.size.width, h = b.size.height;
-    CGFloat r = MAX(w, h) * 0.62;
-    NSArray* frames = @[
-        [NSValue valueWithCGRect:CGRectMake(-r * 0.30, h - r * 0.85, r, r)],          // 左下：主色紫
-        [NSValue valueWithCGRect:CGRectMake(w - r * 0.62, h - r * 0.55, r, r)],        // 右下：青
-        [NSValue valueWithCGRect:CGRectMake(w * 0.30, -r * 0.55, r * 0.85, r * 0.85)], // 顶部：粉
-        [NSValue valueWithCGRect:CGRectMake(-r * 0.55, -r * 0.35, r * 0.75, r * 0.75)],// 左上：蓝
-    ];
-    for (NSInteger i = 0; i < _blobs.count; i++) {
-        _blobs[i].frame = [frames[i] CGRectValue];
-        _blobs[i].hidden = !dark;   // 浅色主题下极光过重会显脏
+    // [v15] 单个静态淡渐变，无动画、无大半径径向层。
+    if (_blobs.count) {
+        CAGradientLayer* wash = _blobs[0];
+        wash.frame = b;
+        UIColor* tint = [[H5GGTheme accent] colorWithAlphaComponent:dark ? 0.10 : 0.05];
+        wash.colors = @[(id)tint.CGColor, (id)[UIColor clearColor].CGColor];
     }
     [CATransaction commit];
 }

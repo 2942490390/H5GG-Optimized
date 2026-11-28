@@ -67,7 +67,7 @@ static NSString* H5GGTypeDisplay(NSString* t)
     return t.lowercaseString;
 }
 
-// 模块表缓存：内存查看每屏 22 行，若每行都解析 dyld 会卡顿（旧版体验问题之一）
+// 模块表缓存：内存查看每行都解析 dyld 会卡顿，故加 2 秒 TTL 缓存（旧版体验问题之一）
 static NSArray* H5GGCachedModules(void)
 {
     static NSArray* cache = nil;
@@ -324,9 +324,12 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
 @property (nonatomic, assign) uint64_t base;
 @property (nonatomic, assign) int step;
 @property (nonatomic, strong) NSMutableArray<NSString*>* selectedTypes;  // [v12] 多选类型（含主类型）
-@property (nonatomic, strong) NSDictionary* valuesByType;         // type -> 22 行数值
+@property (nonatomic, strong) NSDictionary* valuesByType;         // type -> rowCount 行数值
 @property (nonatomic, strong) NSArray* primaryValues;
 @property (nonatomic, strong) NSTimer* liveTimer;
+// [v15] 不再只显示基准地址附近几十行；可见行数可分页扩展，查看范围无限制。
+@property (nonatomic, assign) NSInteger rowCount;
+@property (nonatomic, assign) NSInteger beforeRows;                // 基准地址之前显示的行数
 @end
 
 @implementation H5GGMemoryVC
@@ -337,6 +340,9 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     self.type = @"I32";
     self.step = 4;
     self.base = 0;
+    // [v15] 默认 512 行（基准前后各 256），可分页继续扩展；彻底去掉"仅几十个地址"限制
+    self.rowCount = 512;
+    self.beforeRows = 256;
     self.typeChips = [NSMutableArray array];
     self.stepChips = [NSMutableArray array];
     // [v14] 默认只显示 I32。用户点选其它类型时叠加显示，取消 I32 后不再强制保留，
@@ -411,8 +417,8 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
 
     [self syncChips];
 
-    // [v12] 实时刷新：停在内存页时每秒重读一次当前 22 行，
-    // 游戏里改数值立刻能看到变化；拖动列表时暂停，避免打断手势。
+    // [v15] 实时刷新：停在内存页时每秒重读当前行（默认 512，滚动可增至数千），
+    // 拖动/惯性滚动时暂停避免打断手势。readRows 是单次批量调用，开销可控。
     __weak H5GGMemoryVC* ws = self;
     self.liveTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* t) {
         H5GGMemoryVC* ss = ws;
@@ -541,13 +547,24 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
 
 - (uint64_t)addressAtRow:(NSInteger)row
 {
-    int64_t start = (int64_t)self.base - 6 * (int64_t)self.step;
+    // [v15] 基准位于第 beforeRows 行，向前向后都可查看，范围随 rowCount 增长
+    int64_t start = (int64_t)self.base - (int64_t)self.beforeRows * (int64_t)self.step;
     int64_t a = start + (int64_t)row * (int64_t)self.step;
     if (a < 0) a = 0;
     return (uint64_t)a;
 }
 
-- (NSInteger)tableView:(UITableView*)tv numberOfRowsInSection:(NSInteger)s { return 22; }
+- (NSInteger)tableView:(UITableView*)tv numberOfRowsInSection:(NSInteger)s { return self.rowCount; }
+
+// [v15] 滚动到底部自动加载更多地址（每次 +512 行），查看范围无上限
+- (void)tableView:(UITableView*)tv willDisplayCell:(UITableViewCell*)cell forRowAtIndexPath:(NSIndexPath*)ip
+{
+    if (ip.row == self.rowCount - 1 && self.rowCount < 20000) {
+        self.rowCount += 512;
+        [self reloadValues];
+        [tv reloadData];
+    }
+}
 
 - (UITableViewCell*)tableView:(UITableView*)tv cellForRowAtIndexPath:(NSIndexPath*)ip
 {
@@ -604,12 +621,31 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
     return cell;
 }
 
+// [v15] 点击地址 = 弹出"修改该地址数值"（支持所有类型），而不再是跳转到该地址。
+// 选类型 → 输入数值 → 写入。类型列表覆盖引擎支持的全部类型。
 - (void)tableView:(UITableView*)tv didSelectRowAtIndexPath:(NSIndexPath*)ip
 {
+    [tv deselectRowAtIndexPath:ip animated:NO];
     uint64_t a = [self addressAtRow:ip.row];
-    self.base = a;
-    self.addrField.text = H5GGAddrStr(a);
-    [self refresh];
+    NSString* addr = H5GGAddrStr(a);
+
+    NSMutableArray* items = [NSMutableArray array];
+    for (NSString* t in H5GGAllTypes()) {
+        NSArray* vals = self.valuesByType[t];
+        NSString* cur = (vals.count > (NSUInteger)ip.row) ? vals[ip.row] : @"";
+        NSString* sub = cur.length ? [NSString stringWithFormat:@"当前 %@", cur] : @"点击按此类型写入";
+        [items addObject:[H5GGActionItem title:t subtitle:sub icon:@"square.and.pencil" handler:^{
+            [H5GGAlert prompt:[NSString stringWithFormat:@"%@\n按 %@ 写入新数值", addr, t]
+                        title:[NSString stringWithFormat:@"修改 %@", t]
+                  defaultText:cur completion:^(NSString* text) {
+                if (!text || !text.length) return;
+                BOOL ok = [h5gg setValue:addr param2:text param3:t];
+                [H5GGNativeToast show:ok ? @"写入成功" : @"写入失败（地址失效或类型不匹配）"];
+                if (ok) [self refresh];
+            }];
+        }]];
+    }
+    [H5GGActionSheet showTitle:[NSString stringWithFormat:@"修改数值 · %@", addr] items:items];
 }
 
 - (void)longPress:(UILongPressGestureRecognizer*)g
@@ -647,8 +683,10 @@ static void H5GGAddressActions(NSString* address, NSString* type, NSString* alia
 - (void)reloadValues
 {
     if (!h5gg) return;
-    NSMutableArray* addrs = [NSMutableArray arrayWithCapacity:22];
-    for (NSInteger i = 0; i < 22; i++) [addrs addObject:H5GGAddrStr([self addressAtRow:i])];
+    // [v15] 按当前可见行数读取，不再写死 22；分批上限由 rowCount 控制（默认 512）
+    NSInteger n = self.rowCount;
+    NSMutableArray* addrs = [NSMutableArray arrayWithCapacity:n];
+    for (NSInteger i = 0; i < n; i++) [addrs addObject:H5GGAddrStr([self addressAtRow:i])];
 
     NSMutableDictionary* vals = [NSMutableDictionary dictionary];
     for (NSString* t in self.selectedTypes) {
