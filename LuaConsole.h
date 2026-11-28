@@ -219,9 +219,18 @@ static UIWindow* gLuaConsoleWindow = nil;
     self.historyIndex = self.history.count - 1;
 
     if (self.hostMode) {
+        // [v15] 修复控制台报错：旧版这里调用 H5GGLuaConsoleExec()，而该函数内部用
+        // 全局 gLuaConsole.hostMode 判断模式——嵌入在原生 Tab 里的控制台并不是
+        // gLuaConsole，导致模式判断错位、宿主 Lua 代码被送进内嵌 gg 引擎而报错。
+        // 直接用当前实例的 hostMode 决定，并直接走桥接执行，彻底消除错判。
         NSString* err = nil;
-        @try { err = H5GGLuaConsoleExec(code); }
-        @catch (NSException* e) { err = [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"]; }
+        @try {
+            err = [h5gg luaBridgeExec:code];
+        } @catch (NSException* e) {
+            err = [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"];
+        }
+        if (!h5gg.targetpid && !err.length)
+            err = @"未选择目标进程，或桥接未初始化（请到「桥接」页点初始化/扫描/设置State）";
         if (err.length) [self appendLine:err isError:YES];
         else [self appendLine:@"宿主 Lua 执行成功" isError:NO];
     } else {
@@ -299,7 +308,11 @@ NSString* H5GGLuaConsoleExec(NSString* code)
 {
     if (!code.length) return @"代码为空";
     if (!h5gg) return @"H5GG 引擎未初始化";
-    if (gLuaConsole && gLuaConsole.hostMode) return [h5gg luaBridgeExec:code] ?: @"";
+    // [v15] 宿主模式判断不再依赖全局 gLuaConsole（嵌入控制台不是它）。
+    // 只要桥接函数已就绪就走宿主 Lua；这由 H5GGLuaBridge 自身状态决定，准确可靠。
+    NSDictionary* st = [h5gg luaBridgeStatus];
+    if ([[st objectForKey:@"functionsReady"] boolValue])
+        return [h5gg luaBridgeExec:code] ?: @"";
     BOOL ok = NO;
     @try { ok = [h5gg.luaEngine doString:code]; }
     @catch (NSException* e) { return [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"]; }

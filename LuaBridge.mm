@@ -367,6 +367,44 @@ static NSDictionary* H5GGProfileSky79(void)
 static BOOL H5GGIsExecutablePointer(uint64_t addr);
 static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len);
 
+// [v15] 函数序言签名校验：strip 掉符号表的游戏（如光遇 Sky-iOS-Gold）无法用
+// dlsym/LC_SYMTAB 找到 lua_*，但函数机器码本身还在。我们对候选地址反汇编前几条
+// 指令，用 lua_gettop/lua_settop/lua_type 的稳定序言特征判定"这里到底是不是 Lua API"，
+// 通过校验才允许套用 profile 偏移 —— 这是 v11「盲目套偏移→跳飞崩溃」和
+// v12「一律不套→桥接永远失败」之间的正确平衡点。
+//
+// Lua 5.2 lua_gettop(L) 在 arm64 上的典型序言（本项目对 Sky-iOS-Gold 反汇编实测）：
+//   ldr x8, [x0, #0x10]      ; L->top
+//   ldr x9, [x0, #0x20]      ; L->ci
+//   ldr x9, [x9]             ; ci->func
+//   sub x8, x8, x9
+//   sub x8, x8, #0x10
+//   lsr x0, x8, #4           ; return (top - ci->func - 1)
+// 我们放宽为：前 6 条里出现 [x0,#0x10] 与 [x0,#0x20] 两次 ldr + 一次 sub(reg,reg)，
+// 且结尾附近 lsr #4 / ret，避免不同编译器优化等级误判。
+static BOOL H5GGLooksLikeLuaGettop(uint64_t addr)
+{
+    if (!H5GGIsExecutablePointer(addr)) return NO;
+    const uint32_t* code = (const uint32_t*)(uintptr_t)addr;
+    BOOL sawTop16 = NO, sawCi20 = NO, sawSub = NO, sawLsr4 = NO;
+    for (int i = 0; i < 12; i++) {
+        uint32_t w = code[i];
+        // ldr Xt, [Xn, #imm12]  = 0xF9400000 | (imm12<<10) | (Rn<<5) | Rt
+        if ((w & 0xFFC00000) == 0xF9400000) {
+            int byteOff = (int)((w >> 10) & 0xFFF) * 8;    // 64 位 ldr，imm12 以 8 字节为单位
+            int rn = (w >> 5) & 0x1F;
+            if (rn == 0 && byteOff == 0x10) sawTop16 = YES;   // ldr Xt,[x0,#0x10] (L->top)
+            if (rn == 0 && byteOff == 0x20) sawCi20  = YES;   // ldr Xt,[x0,#0x20] (L->ci)
+        }
+        // sub Xd, Xn, Xm (shifted reg) = 0x8B200000|...；sub(imm) = 0xD1000000|...
+        if ((w & 0xFFE0FC00) == 0x8B200000 || (w & 0xFFC00000) == 0xD1000000) sawSub = YES;
+        // lsr Xd, Xn, #4 = 0xD3400000 | (immr<<16)|(imms<<10)|...  immr=4,imms=63
+        if ((w & 0xFFC00000) == 0xD3400000 && ((w >> 16) & 0x3F) == 4) sawLsr4 = YES;
+        if (w == 0xD65F03C0) break;  // ret
+    }
+    return sawTop16 && sawCi20 && sawSub && sawLsr4;
+}
+
 // v11 崩溃根因（真实崩溃日志指向 -[H5GGRunner ensureContainer]，但桥接页"初始化"
 // 还有第二条独立崩溃路径）：LC_SYMTAB 的 symoff / stroff 是**文件偏移**，
 // 只有当该 image 的 __TEXT 从文件 0 偏移、且 __LINKEDIT 连续映射时才等于内存偏移。
@@ -572,6 +610,34 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     // 2) Mach-O 符号表（LC_SYMTAB）：静态链入、未导出但未 strip 的情况
     if (!_gettop || !_settop || !_getglobal || !_loadstring || (!_pcallk && !_pcall)) {
         if ([self discoverFunctionsViaSymtab] > 0) _symbolSource = @"symtab";
+    }
+
+    // [v15] 3a) 验证性 profile 回退：符号被 strip（光遇等）时 dlsym/symtab 都是 0，
+    // 此时不再像 v12 那样直接放弃，而是遍历所有非系统 image，用 sky-7.9 的相对偏移
+    // 定位候选 gettop，并用函数序言签名校验。**只有签名吻合才采用整套偏移**，
+    // 从根上避免 v11「盲套偏移→跳到 FMOD 等随机函数→崩溃」。
+    // 仅当 gettop 还没解析出来、且当前没有用户提供自定义偏移时才尝试。
+    if (!_gettop && !_offsets[@"gettop"]) {
+        NSDictionary* sky = H5GGProfileSky79();
+        uint64_t gettopOff = [sky[@"gettop"] unsignedLongLongValue];
+        uint32_t n = _dyld_image_count();
+        for (uint32_t i = 0; i < n; i++) {
+            if ([self imagePathIsSystem:i]) continue;
+            const struct mach_header_64* hdr =
+                (const struct mach_header_64*)_dyld_get_image_header(i);
+            if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+            uint64_t base = (uint64_t)hdr;
+            uint64_t cand = base + gettopOff;
+            if (H5GGLooksLikeLuaGettop(cand)) {
+                // 命中：把 sky profile 全套偏移灌入（imageIndex 指向本 image）
+                NSMutableDictionary* p = [sky mutableCopy];
+                p[@"imageIndex"] = @(i);
+                [_offsets removeAllObjects];
+                [_offsets addEntriesFromDictionary:p];
+                _profile = @"sky-7.9";
+                break;
+            }
+        }
     }
 
     // 3) profile / 自定义偏移兜底（相对 image header）

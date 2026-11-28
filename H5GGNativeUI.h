@@ -1007,7 +1007,10 @@ static dispatch_queue_t H5GGSearchQueue(void)
                 msg = [NSString stringWithFormat:@"解析到 %d 个函数（符号表 %d / dlsym %d，来源 %@）",
                        total, n1, n2, st[@"symbolSource"] ?: @"?"];
             } else {
-                msg = @"未找到任何 lua_* 符号：该二进制已 strip，需按版本填自定义偏移";
+                // [v15] symtab/dlsym 都没命中，通常意味着 Lua 被 strip 静态链入。
+                // 点「初始化」会走函数序言签名校验的偏移回退（对光遇有效）；
+                // 若仍失败，可在下方填入该游戏版本的自定义偏移。
+                msg = @"未找到 lua_* 符号：该二进制已 strip。请点「初始化」自动校验回退，或在下方填自定义偏移";
             }
             break;
         }
