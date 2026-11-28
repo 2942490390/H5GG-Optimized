@@ -1714,7 +1714,7 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
         }
         @finally {
             // 无论成功/失败/异常都恢复栈，避免污染宿主 Lua 状态
-            if (oldTop > 0 && _settop) _settop(L, oldTop);
+            if (oldTop >= 0 && _settop) _settop(L, oldTop);   // [v15.6] 0 也是合法栈深，旧判断会让每次执行漏 1 个槽
         }
         }
     };
@@ -1807,7 +1807,7 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
             result = [NSNull null]; // 读取失败返回 null，绝不让异常冒泡中断脚本
         }
         @finally {
-            if (top > 0 && _settop) _settop(L, top);
+            if (top >= 0 && _settop) _settop(L, top);          // [v15.6] 同上：栈空时必须恢复到 0
         }
         }
     };
@@ -1920,7 +1920,7 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
             error = [NSString stringWithFormat:@"调用时发生异常: %@", ex.reason ?: @"未知"];
         }
         @finally {
-            if (oldTop > 0 && _settop) _settop(L, oldTop);
+            if (oldTop >= 0 && _settop) _settop(L, oldTop);   // [v15.6] 0 也是合法栈深，旧判断会让每次执行漏 1 个槽
         }
         }
     };
