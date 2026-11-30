@@ -210,8 +210,13 @@ return true\n";
 // 0.16.2 主二进制：double 502.0 位于 RVA 0x03B931F8
 // 0.16.8 主二进制（Sky-iOS-Gold 2026-11-24，79.8MB）：全二进制唯一，位于 RVA 0x03C713B8
 static const uint64_t kSky162VersionRva      = 0x03B931F8;
-static const uint64_t kSky162SingletonRva    = 0x055CFB50;  // game 单例 slot
-static const uint64_t kSky162LuaStateOffset  = 0x7CF8;      // game 对象内 lua_State 字段偏移
+// [v15.7] 关键实证：对 0.16.8 主二进制逐条反汇编确认，game 单例 slot(0x55CFB50) 与
+// 实例内 lua_State 字段偏移(0x7CF8) 与 0.16.2 **完全相同** —— Lua 函数族整体偏移了
+// +0xF510，但这两个链上常量没变。故「game 单例直链」对两版本通用。
+// v15.3~v15.6 把直链门槛写成 versionRVA==0x3B931F8（仅 0.16.2），导致 0.16.8
+// 永远走 1.5GB 盲扫，这正是「成品 dylib 能用、本桥接不行」的确切原因。
+static const uint64_t kSkySingletonRva       = 0x055CFB50;  // game 单例 slot（0.16.2/0.16.8 相同）
+static const uint64_t kSkyLuaStateOffset     = 0x7CF8;      // game 对象内 lua_State 字段偏移（同上）
 static const uint64_t kSky168VersionRva      = 0x03C713B8;
 
 // Sky 在 global_State 里追加的两个字段（0.16.2 注入源码 kLuaGlobal* 常量，0.16.8 沿用）
@@ -889,22 +894,16 @@ static BOOL H5GGValidateSkyState(uint64_t candidate, uint64_t header, uint64_t v
     return H5GGLooksLikeLuaState(candidate, mach_task_self());
 }
 
-// 兼容旧名（0.16.2 路径）
-static BOOL H5GGValidateSky162State(uint64_t candidate, uint64_t header)
-{
-    return H5GGValidateSkyState(candidate, header, kSky162VersionRva);
-}
-
 // [v15.3] 通过 game 单例直链查找 lua_State（光遇 FindLuaMainState 第一步）
 // header + SingletonRva -> gameObject -> gameObject + LuaStateOffset -> lua_State
-static uint64_t H5GGFindSky162StateDirect(uint64_t header)
+static uint64_t H5GGFindSkyStateDirect(uint64_t header, uint64_t singletonRva, uint64_t luaOffset)
 {
-    uint64_t slot = header + kSky162SingletonRva;
+    uint64_t slot = header + singletonRva;
     if (!H5GGIsReadableRange(slot, 8)) return 0;
     uint64_t gameObject = 0, candidate = 0;
     if (!H5GGReadMem(mach_task_self(), slot, &gameObject, 8) || !gameObject) return 0;
-    if (!H5GGReadMem(mach_task_self(), gameObject + kSky162LuaStateOffset, &candidate, 8)) return 0;
-    if (H5GGValidateSky162State(candidate, header)) return candidate;
+    if (!H5GGReadMem(mach_task_self(), gameObject + luaOffset, &candidate, 8)) return 0;
+    if (H5GGValidateSkyState(candidate, header, kSky168VersionRva)) return candidate;
     return 0;
 }
 
@@ -1269,19 +1268,17 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     if (maxStates <= 0) maxStates = 16;
     if (maxStates > 4096) maxStates = 4096;
 
-    // [v15.3] 光遇 0.16.2：优先走 game 单例直链，精确验证通过就直接返回，
-    // 不做全内存盲扫（既快又不会误判假候选）。
-    // [v15.4] 仅 0.16.2 有该单例 RVA；0.16.8 单例地址未知，走结构扫描。
-    NSNumber* scanVerRva = _offsets[@"versionRVA"];
-    if (_luaVersion == 52 && scanVerRva && [scanVerRva isKindOfClass:NSNumber.class] &&
-        [scanVerRva unsignedLongLongValue] == kSky162VersionRva) {
-        uint64_t header = [self imageHeaderForIndex:-1];
-        uint64_t direct = header ? H5GGFindSky162StateDirect(header) : 0;
-        if (direct) {
-            [_candidates addObject:@(direct)];
-            _lastError = @"";
-            return 1;
-        }
+    // [v15.7] game 单例直链：两版本通用，且不再限于 0.16.2。
+    // 对 0.16.8 主二进制反汇编实证：单例 slot(0x55CFB50) 与 lua 字段(0x7CF8) 和 0.16.2
+    // 完全一致。v15.3~v15.6 用 versionRVA==0x3B931F8 做门槛，把 0.16.8 挡在直链之外，
+    // 只能做 1.5GB 盲扫 —— 这是「对方成品能用、本代码不行」的确切原因。
+    // 直链命中后**不直接返回**，放入候选首位并继续走下面的执行自检，避免误绑。
+    // 直链读的是自身进程 dyld image + 自身内存，仅注入模式有效；跨进程模式走盲扫。
+    uint64_t header = (_port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
+    uint64_t direct = header ? H5GGFindSkyStateDirect(header, kSkySingletonRva, kSkyLuaStateOffset) : 0;
+    if (direct) {
+        [_candidates addObject:@(direct)];
+        gH5GGDiag = [NSString stringWithFormat:@"%@ direct=0x%llX", gH5GGDiag ?: @"", direct];
     }
 
     mach_port_t port = _port;
