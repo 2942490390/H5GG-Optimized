@@ -118,6 +118,9 @@ JSExportAs(luaBridgeSetOffsets, -(BOOL)luaBridgeSetOffsets:(NSDictionary*)offset
 // [v15.8] 一键自动连接 / 自动识别版本：复刻成品 dylib constructor 自动自举
 -(BOOL)luaBridgeAutoConnect;
 -(NSString*)luaBridgeDetectVersion;
+// [v15.10] 全自动自举器：后台启动、内部重试、幂等。注入游戏后调用一次即可，
+// 全程无需用户点击；已就绪或正在运行时重复调用不会重复连接。
+-(void)luaBridgeEnsureAutoConnected;
 
 // ============================================================
 // 窗口布局 API：可调节大小 / 全屏 / 缩放百分比 / 横屏自适应
@@ -1315,6 +1318,41 @@ static id H5GGRunnerShared(void)
 -(NSString*)luaBridgeDetectVersion
 {
     return [[self hostLuaBridge] detectLuaVersion] ?: @"auto";
+}
+
+// [v15.10] 全自动自举器：注入游戏进程后调用一次，后台自动完成
+// 「版本识别 → 函数解析 → 定位并绑定 lua_State → 验证 → 装 helper」，
+// 成功前按节奏重试（覆盖"游戏刚启动、Lua 环境尚未建立"的情况），全程无需用户操作。
+// 幂等：内部用静态标志去重，跨 Tab / 多次调用都不会重复跑。
+-(void)luaBridgeEnsureAutoConnected
+{
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            const int kMaxTry = 12;          // 最多 12 次 × 1.5s ≈ 18s，覆盖进场景时间
+            for (int i = 0; i < kMaxTry; i++) {
+                NSDictionary* st = [self luaBridgeStatus] ?: @{};
+                if ([st[@"canExecute"] boolValue] && [st[@"state"] length]
+                    && ![st[@"state"] isEqualToString:@"0x0"]) {
+                    NSLog(@"[H5GG][AutoBridge] 已就绪，跳过（第 %d 次检查）", i);
+                    return;                  // 已 ready
+                }
+                NSString* stage = st[@"autoStage"] ?: @"";
+                // 跨进程附加模式无法执行宿主 Lua：短路，不再无意义重试
+                if ([stage isEqualToString:@"cross-process-unsupported"]) {
+                    NSLog(@"[H5GG][AutoBridge] 跨进程附加模式，无法自动连接宿主 Lua");
+                    return;
+                }
+                BOOL ok = [self luaBridgeAutoConnect];
+                NSLog(@"[H5GG][AutoBridge] 自动连接第 %d/%d 次 → %@（阶段 %@）",
+                      i + 1, kMaxTry, ok ? @"成功" : @"待重试",
+                      [[self luaBridgeStatus] objectForKey:@"autoStage"] ?: @"?");
+                if (ok) return;              // 成功即退出
+                [NSThread sleepForTimeInterval:1.5];
+            }
+            NSLog(@"[H5GG][AutoBridge] 达到重试上限，停止自动连接（可进场景后手动点初始化）");
+        });
+    });
 }
 
 // 窗口布局 API

@@ -988,34 +988,29 @@ static dispatch_queue_t H5GGSearchQueue(void)
     [self log:@"自动连接 Lua 环境中…（无需手动初始化/设置）"];
 }
 
-// [v15.8] 切到桥接页（或刷新）时自动连接一次；失败不自动重试以免死循环，
-// 用户可点「初始化」按钮手动重试。全程后台执行，主线程只更新 UI。
+// [v15.10] 真正的全自动：连接由引擎层的后台自举器完成（注入后即启动、内部重试、幂等），
+// 本方法只负责「触发一次自举（已启动则直接返回）+ 把状态显示出来」，不自己跑重试循环。
+// 这样无论用户停在哪个 Tab，Lua 环境都在后台自动就绪，无需切页、无需点任何按钮。
 - (void)autoConnectIfNeeded {
-    if (self.autoTried || self.autoRunning) return;
-    if (!h5gg || !h5gg.targetpid) return;      // 尚未选择目标进程，等下次 refresh
-    self.autoTried = YES;
-    self.autoRunning = YES;
-    __weak H5GGBridgeVC* ws = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL ok = [h5gg luaBridgeAutoConnect];
-        NSDictionary* st = [h5gg luaBridgeStatus] ?: @{};
-        NSString* stage = st[@"autoStage"] ?: @"?";
-        NSString* caps = st[@"capabilities"] ?: @"0/3";
-        dispatch_async(dispatch_get_main_queue(), ^{
-            H5GGBridgeVC* ss = ws; if (!ss) return;
-            ss.autoRunning = NO;
-            if (ok) {
-                [ss log:[NSString stringWithFormat:@"✓ 自动连接完成（阶段 %@，能力 %@）", stage, caps]];
-            } else {
-                NSString* e = [st[@"error"] description] ?: @"";
-                [ss log:[NSString stringWithFormat:@"✗ 自动连接未完成（阶段 %@）：%@", stage, e.length ? e : @"请确认已注入游戏进程"]];
-            }
-            // state 地址回填到输入框，方便核对 / 手动切换
-            NSString* state = st[@"state"];
-            if (state && ![state isEqualToString:@"0x0"]) ss.stateField.text = state;
-            [ss refresh];
-        });
-    });
+    if (!h5gg) return;                       // 引擎尚未创建，等下次 refresh
+    if (!self.autoTried) {
+        self.autoTried = YES;                // 只负责发起一次，真正去重在引擎层
+        [h5gg luaBridgeEnsureAutoConnected];
+    }
+    NSDictionary* st = [h5gg luaBridgeStatus] ?: @{};
+    NSString* state = st[@"state"];
+    if (state && ![state isEqualToString:@"0x0"]) self.stateField.text = state;
+    NSString* stage = st[@"autoStage"] ?: @"?";
+    NSString* caps = st[@"capabilities"] ?: @"0/3";
+    if ([st[@"autoStage"] isEqualToString:@"ready"] && [st[@"canExecute"] boolValue] && !self.autoRunning) {
+        self.autoRunning = YES;              // ready 日志只打一次
+        [self log:[NSString stringWithFormat:@"✓ 自动连接完成（阶段 %@，能力 %@）", stage, caps]];
+    } else if ([stage isEqualToString:@"cross-process-unsupported"] && !self.autoRunning) {
+        self.autoRunning = YES;
+        [self log:@"✗ 当前为跨进程附加模式，无法执行宿主 Lua。请用越狱 deb 将 H5GG.dylib 注入 com.netease.sky，再从游戏内悬浮球使用。"];
+    } else if (![stage isEqualToString:@"ready"] && !self.autoRunning) {
+        [self log:[NSString stringWithFormat:@"自动连接中…（阶段 %@）", stage]];
+    }
 }
 
 - (void)verTapped:(H5GGChip*)c {
@@ -1048,29 +1043,30 @@ static dispatch_queue_t H5GGSearchQueue(void)
     NSString* msg = @"";
     switch (i) {
         case 0: {
-            // [v15.8] 「初始化」升级为一键自动连接：识别版本→解析函数→定位并绑定
-            // lua_State→验证→装 helper，全部自动完成，不再需要手动逐步点击。
-            if (!h5gg.targetpid) { msg = @"请先到「搜索」页选择目标进程"; break; }
+            // [v15.10] 「初始化」= 手动触发后台自举器（平时注入后已自动跑，这里是重试入口）。
+            // 幂等：引擎层会去重，用户重复点不会叠加任务。
             [h5gg luaBridgeSetVersion:self.luaVer];
-            self.autoTried = YES;               // 手动点击即视为已尝试，避免自动逻辑重复
+            self.autoTried = YES;
+            self.autoRunning = NO;              // 允许 ready 日志重新打印
             [H5GGNativeToast show:@"正在自动连接 Lua 环境…"];
+            [h5gg luaBridgeEnsureAutoConnected];
+            // 稍后拉取一次最新状态展示（自举在后台跑，不阻塞 UI）
             __weak H5GGBridgeVC* ws0 = self;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                BOOL ok = [h5gg luaBridgeAutoConnect];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                H5GGBridgeVC* ss = ws0; if (!ss) return;
                 NSDictionary* s2 = [h5gg luaBridgeStatus] ?: @{};
                 NSString* stage = s2[@"autoStage"] ?: @"?";
                 NSString* caps = s2[@"capabilities"] ?: @"0/3";
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    H5GGBridgeVC* ss = ws0; if (!ss) return;
-                    NSString* m = ok
-                        ? [NSString stringWithFormat:@"✓ 自动连接完成（阶段 %@，能力 %@）", stage, caps]
-                        : [NSString stringWithFormat:@"✗ 自动连接失败（阶段 %@）", stage];
-                    [ss log:m];
-                    [H5GGNativeToast show:m];
-                    NSString* state = s2[@"state"];
-                    if (state && ![state isEqualToString:@"0x0"]) ss.stateField.text = state;
-                    [ss refresh];
-                });
+                BOOL ok = [s2[@"canExecute"] boolValue] && [stage isEqualToString:@"ready"];
+                NSString* m = ok
+                    ? [NSString stringWithFormat:@"✓ 自动连接完成（阶段 %@，能力 %@）", stage, caps]
+                    : [NSString stringWithFormat:@"自动连接进行中（阶段 %@）…", stage];
+                [ss log:m];
+                [H5GGNativeToast show:m];
+                NSString* state = s2[@"state"];
+                if (state && ![state isEqualToString:@"0x0"]) ss.stateField.text = state;
+                [ss refresh];
             });
             return;   // 异步处理，跳过下方同步的 log/toast
         }

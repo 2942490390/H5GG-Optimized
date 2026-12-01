@@ -447,7 +447,9 @@ static BOOL H5GGPointerBelongsToSelf(uint64_t addr);
     // 而 GG Workbench 独立 App 选进程是跨进程(_port != mach_task_self())，
     // 后者无法真正调用宿主 Lua 函数，只能只读定位。把这一点 early 说清楚，
     // 避免后续 verify 阶段在跨进程下静默失败、界面却显示「ready」误导用户。
-    BOOL inProcess = (_port == mach_task_self());
+    // [v15.10] 双保险：即便上游尚未归一化，MACH_PORT_NULL 也代表当前进程。
+    BOOL inProcess = (_port == mach_task_self() || _port == MACH_PORT_NULL);
+    if (inProcess && _port == MACH_PORT_NULL) { _port = mach_task_self(); if (!_pid) _pid = getpid(); }
     _inProcess = inProcess;
 
     _autoStage = @"detect";
@@ -542,6 +544,13 @@ static BOOL H5GGPointerBelongsToSelf(uint64_t addr);
 
 - (void)setTargetPort:(mach_port_t)port pid:(pid_t)pid
 {
+    // [v15.10 关键修复] 注入模式下 h5ggEngine 传入 targetport=MACH_PORT_NULL、
+    // targetpid=0（见 h5gg.h init 的 g_standalone_runmode 分支）。若原样保存：
+    //   · autoConnect 的 inProcess 判定 (port == mach_task_self) 为 NO → 跨进程短路，
+    //   · executeCode / status / detectLuaVersion 也全部走跨进程分支，
+    // 结果就是「自动连接 100% 失败，用户被迫手动点初始化/扫描/设置」。
+    // 把「未指定目标」归一化为当前进程，一处修复全链路生效。
+    if (port == MACH_PORT_NULL) { port = mach_task_self(); pid = getpid(); }
     _port = port;
     _pid = pid;
 }

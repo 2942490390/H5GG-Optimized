@@ -275,6 +275,11 @@ FloatMenu* initFloatMenu(UIWindow* win)
     h5gg = [[h5ggEngine alloc] init];
     //将h5gg内存搜索引擎添加到H5的JS环境中以便JS可以调用
     [floatH5 setAction:@"h5gg" callback:h5gg];
+
+    // [v15.10] 注入即全自动：悬浮窗一创建就在后台启动宿主 Lua 桥接自举，
+    // 版本识别→函数解析→game 单例直链定位→验证→装 helper 全部自动完成，
+    // 无需用户切页、无需点「初始化/扫描/设置」。跨进程附加模式内部会短路。
+    [h5gg luaBridgeEnsureAutoConnected];
     
     //隐藏悬浮菜单, 已废弃, 保持旧版API兼容
     [floatH5 setAction:@"closeMenu" callback:^{
