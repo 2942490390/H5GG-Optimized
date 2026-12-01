@@ -325,6 +325,7 @@ static NSDictionary* H5GGProfileSky162(void)
     BOOL _gameLoopResolved;
     NSString* _pickLog;        // [v15.6] 每个候选 state 的执行自检结果，供 UI 直接显示
     NSString* _autoStage;      // [v15.8] autoConnect 当前阶段，供 UI 显示「卡在哪一步」
+    BOOL _inProcess;           // [v15.9] 是否注入模式（_port == mach_task_self）
 }
 - (BOOL)resolveFunctions;
 - (uint64_t)imageHeaderForIndex:(int)index;
@@ -335,6 +336,9 @@ static NSDictionary* H5GGProfileSky162(void)
 - (CFRunLoopRef)gameRunLoopForBridge;
 - (NSString*)probeStateResult:(uint64_t)address;
 @end
+
+// [v15.9] 前向声明（detectLuaVersion/dlsym 在其定义之前调用）
+static BOOL H5GGPointerBelongsToSelf(uint64_t addr);
 
 @implementation H5GGLuaBridge
 
@@ -396,24 +400,41 @@ static NSDictionary* H5GGProfileSky162(void)
 // 只有明确证据才返回具体版本，否则 "auto"，交给后续特征扫描兜底。
 - (NSString*)detectLuaVersion
 {
-    // 已有明确版本设定则直接采信
-    if (_luaVersion == 51) return @"5.1";
-    // 4 参 lua_pcall 命中且没有 pcallk → 5.1
-    if (_pcall && !_pcallk) return @"5.1";
-    // pcallk 命中、或特征扫描命中、或光遇 profile → 本工程按 5.2 ABI 处理
-    if (_pcallk || [_symbolSource isEqualToString:@"signature"] || _offsets[@"versionRVA"])
-        return @"5.2";
-    // 还没解析函数时，用版本锚点探测：目标主二进制里是否存在 502.0（光遇 0.16.8 特征）
+    // [v15.9 关键修复] 判据优先级重排。旧版第一条「_pcall && !_pcallk → 5.1」是
+    // 崩溃的元凶：H5GG 自身内嵌了 Lua 5.1 引擎（lua-src/*.c + gglua.mm），
+    // dlsym(RTLD_DEFAULT,"lua_pcall") 常常命中 H5GG 自己的 5.1 pcall（无 pcallk），
+    // 于是把游戏误判成 5.1 → autoConnect 覆盖成 5.1 → scanForLuaStates 的
+    // 「仅 5.2/auto 走直链」门槛被跳过 → 退回 1.5GB 盲扫 → 抓到 H5GG 自身的
+    // 5.1 state → 用错 ABI 调用 → EXC_BAD_ACCESS 崩溃。这就是「初始化卡住就崩」。
+    //
+    // 新判据：① 先用游戏主二进制的 502.0 版本锚点（光遇 5.2 铁证，且不依赖符号）；
+    //         ② 已有 profile 的 versionRVA；③ 特征扫描命中；④ 最后才看 pcall 形态，
+    //         且必须确认 pcall 指针不属于 H5GG 自身。
     uint64_t hdr = [self imageHeaderForIndex:-1];
-    uint64_t anchors[] = { kSky168VersionRva, kSky162VersionRva };
-    for (size_t i = 0; i < 2; i++) {
-        uint64_t p = hdr + anchors[i];
-        if (hdr && H5GGIsReadableRange(p, 8)) {
-            double v = 0;
-            if (H5GGReadMem(mach_task_self(), p, &v, 8) && v >= 501.0 && v <= 503.0)
-                return @"5.2";   // 光遇魔改 Lua 5.2 锚点 502.0
+
+    // ① 版本锚点（最可靠，纯读内存，不受符号污染影响）
+    if (hdr) {
+        uint64_t anchors[] = { kSky168VersionRva, kSky162VersionRva };
+        for (size_t i = 0; i < 2; i++) {
+            uint64_t p = hdr + anchors[i];
+            if (H5GGIsReadableRange(p, 8)) {
+                double v = 0;
+                if (H5GGReadMem(_port, p, &v, 8) && v >= 501.0 && v <= 503.0)
+                    return @"5.2";   // 光遇魔改 Lua 5.2 锚点 502.0
+            }
         }
     }
+    // ② profile 版本锚点 / ③ 特征扫描命中
+    if (_offsets[@"versionRVA"] || [_symbolSource isEqualToString:@"signature"])
+        return @"5.2";
+    // ④ pcallk 命中（5.2/5.3 共有）→ 按本工程 5.2 ABI
+    if (_pcallk) return @"5.2";
+    // ⑤ 只有 4 参 pcall 且确认不是 H5GG 自身符号，才判 5.1
+    if (_pcall && !_pcallk && !H5GGPointerBelongsToSelf((uint64_t)(uintptr_t)_pcall))
+        return @"5.1";
+    // 已有明确版本设定则保留
+    if (_luaVersion == 51 || _luaVersion == 52 || _luaVersion == 53)
+        return [self luaVersion];
     return @"auto";
 }
 
@@ -422,13 +443,22 @@ static NSDictionary* H5GGProfileSky162(void)
 // 每一步都写 _autoStage 与 _lastError，任一硬失败即返回 NO，绝不把野指针交给 Lua。
 - (BOOL)autoConnect
 {
+    // [v15.9] 显式记录运行模式。成品 dylib 是「注入游戏进程」(in-process)，
+    // 而 GG Workbench 独立 App 选进程是跨进程(_port != mach_task_self())，
+    // 后者无法真正调用宿主 Lua 函数，只能只读定位。把这一点 early 说清楚，
+    // 避免后续 verify 阶段在跨进程下静默失败、界面却显示「ready」误导用户。
+    BOOL inProcess = (_port == mach_task_self());
+    _inProcess = inProcess;
+
     _autoStage = @"detect";
-    // 若用户没有手动选过版本，用自动识别结果（默认偏 5.2，光遇/本工程主场景）。
-    NSString* detected = [self detectLuaVersion];
-    if (![detected isEqualToString:@"auto"]) {
-        [self setLuaVersion:detected];
-    } else if (_luaVersion == 0) {
-        [self setLuaVersion:@"5.2"];   // 无法判定时按本工程主流 ABI（光遇 5.2）处理
+    // [v15.9 关键修复] 绝不无条件用 detect 结果覆盖用户已选版本。旧版只要 detect
+    // 返回非 auto 就 setLuaVersion，而 detect 被自身 5.1 符号误导时会返回 5.1，
+    // 把用户选的 5.2 覆盖掉 → 直链门槛跳过 → 盲扫 → 崩溃。新规则：
+    //   · 用户已明确选过（_luaVersion 为 51/52/53）→ 尊重，不覆盖；
+    //   · 仅当处于 auto（0）时才采纳检测，检测仍拿不准则按光遇主流 5.2 处理。
+    if (_luaVersion == 0) {
+        NSString* detected = [self detectLuaVersion];
+        [self setLuaVersion:[detected isEqualToString:@"auto"] ? @"5.2" : detected];
     }
 
     _autoStage = @"resolve";
@@ -446,6 +476,15 @@ static NSDictionary* H5GGProfileSky162(void)
     if (!resolved) {
         _autoStage = @"resolve-failed";
         _lastError = _lastError.length ? _lastError : @"函数解析失败";
+        return NO;
+    }
+
+    // [v15.9] 跨进程短路，放在 locate 之前：跳过 1.5GB 盲扫（这正是「初始化卡住」
+    // 的主因）和任何会在错误 state 上执行的路径。dyld image / 直链在跨进程下都
+    // 反映的是 H5GG 自身进程，注定定位不到游戏 Lua，继续扫只会卡死然后崩。
+    if (!inProcess) {
+        _autoStage = @"cross-process-unsupported";
+        _lastError = @"宿主 Lua 桥接需要注入到游戏进程内运行（_port == mach_task_self）。当前为跨进程附加模式，dyld 与直链只能看到 H5GG 自身，无法定位游戏 Lua；请用越狱 deb 把 H5GG.dylib 注入 com.netease.sky 后从游戏内悬浮球使用。";
         return NO;
     }
 
@@ -476,7 +515,7 @@ static NSDictionary* H5GGProfileSky162(void)
     if (verified) [self installHelpers];
 
     _autoStage = verified ? @"ready" : @"bound-unverified";
-    return YES;   // 只要函数就绪且已绑定 state 即视为「自动加载成功」
+    return verified;   // [v15.9] 只有真正验证通过才报成功；bound-unverified 不再谎报 YES
 }
 
 #pragma mark - Lua 版本
@@ -565,6 +604,7 @@ static NSDictionary* H5GGProfileSky162(void)
 // 前向声明：符号表扫描同样需要校验地址可执行，避免拿到脏地址当函数指针
 static BOOL H5GGIsExecutablePointer(uint64_t addr);
 static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len);
+static BOOL H5GGPointerBelongsToSelf(uint64_t addr);   // [v15.9] 排除自身内嵌 Lua 符号
 // [v15.5] 特征表定义在文件后部（需完整数组定义），这里只声明入口：
 // 特征唯一命中即采用；命中不到再逐字节复核 profile 地址，且**只作废失败的那一个**。
 static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5]);
@@ -721,8 +761,11 @@ static BOOL H5GGLooksLikeLuaGettop(uint64_t addr)
 - (int)discoverFunctionsViaDlsym
 {
     int found = 0;
+    // [v15.9 关键修复] dlsym 命中 H5GG 自身内嵌 Lua 5.1 时必须丢弃，否则
+    // 「函数解析」看似成功（能力 3/3），实际指向自身引擎，进一步优化执行必崩。
 #define TRY_DLSYM(field, name) do { \
-    if (!(field)) { void* p = dlsym(RTLD_DEFAULT, name); if (p) { (field) = (__typeof__(field))p; found++; } } \
+    if (!(field)) { void* p = dlsym(RTLD_DEFAULT, name); \
+        if (p && !H5GGPointerBelongsToSelf((uint64_t)(uintptr_t)p)) { (field) = (__typeof__(field))p; found++; } } \
 } while(0)
     TRY_DLSYM(_gettop,     "lua_gettop");
     TRY_DLSYM(_settop,     "lua_settop");
@@ -740,6 +783,24 @@ static BOOL H5GGLooksLikeLuaGettop(uint64_t addr)
     TRY_DLSYM(_pop,        "lua_pop");
 #undef TRY_DLSYM
     return found;
+}
+
+// [v15.9 关键修复] 判断一个函数指针是否属于 H5GG 自身（含内嵌的 Lua 5.1 引擎）。
+// H5GG 把 lua-src/*.c 编译进自己的 dylib，dlsym(RTLD_DEFAULT,"lua_pcall") 在注入
+// 环境里极易命中自身而非游戏，导致：版本误判 5.1、函数指向自身引擎、在计算出的
+// 假 state 上执行 → 崩溃。用 dladdr 拿到符号所属 image，凡是路径含 H5GG/h5gg
+// 或属于主可执行里非游戏的，都视为「自身污染」，一律拒绝采用。
+static BOOL H5GGPointerBelongsToSelf(uint64_t addr)
+{
+    if (!addr) return NO;
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdr((void*)(uintptr_t)addr, &info) != 0 && info.dli_fname) {
+        const char* p = info.dli_fname;
+        // 自身 dylib / App：H5GG.dylib、h5ggapp、libH5GGApp 等
+        if (strstr(p, "H5GG") || strstr(p, "h5gg")) return YES;
+    }
+    return NO;
 }
 
 // 校验函数指针是否落在可读且可执行的内核区域。
@@ -900,6 +961,19 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
         (uint64_t*)&_gettop, (uint64_t*)&_settop, (uint64_t*)&_pcallk,
         (uint64_t*)&_tolstring, (uint64_t*)&_loadstring
     };
+    // [v15.9 关键修复] 二次清洗：dlsym/symtab/profile 任何一步若填进了指向 H5GG
+    // 自身内嵌 Lua 5.1 的函数指针，一律清零。宁可判「解析失败」也不能拿自身引擎
+    // 去操作游戏 state —— 那是「初始化后点执行就崩溃」的直接原因。
+#define CLEAR_IF_SELF(field) do { \
+    if ((field) && H5GGPointerBelongsToSelf((uint64_t)(uintptr_t)(field))) (field) = NULL; \
+} while(0)
+    CLEAR_IF_SELF(_gettop); CLEAR_IF_SELF(_settop); CLEAR_IF_SELF(_getglobal);
+    CLEAR_IF_SELF(_luaType); CLEAR_IF_SELF(_tolstring); CLEAR_IF_SELF(_tonumber);
+    CLEAR_IF_SELF(_loadstring); CLEAR_IF_SELF(_pcallk); CLEAR_IF_SELF(_pcall);
+    CLEAR_IF_SELF(_pushnumber); CLEAR_IF_SELF(_pushstring); CLEAR_IF_SELF(_pushnil);
+    CLEAR_IF_SELF(_gettable); CLEAR_IF_SELF(_pop);
+#undef CLEAR_IF_SELF
+
     uint32_t refined = H5GGRefineLuaFunctions(mainHdr, io);
     if (refined) {
         _symbolSource = @"signature";
@@ -1343,6 +1417,7 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
             if (counts[i] != 1 || !addrs[i]) continue;
             uint64_t entry = addrs[i] - (uint64_t)kH5GGLuaSigs[i].sigOffset;
             if (!H5GGIsExecutablePointer(entry)) continue;
+            if (H5GGPointerBelongsToSelf(entry)) continue;   // [v15.9] 拒绝自身内嵌引擎特征
             *io[i] = entry;
         }
     }

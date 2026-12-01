@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 15.8.0-studio
+Version: 15.9.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v15.8 Studio - iOS mod engine with automatic host-Lua bridge. v15.8: ONE-TAP auto-connect - entering the bridge page now automatically detects Lua version, resolves Lua C API, locates and binds the main lua_State (game-singleton direct chain first), verifies and installs helpers; no more manual init/scan/set-state/validate steps. Synced v15.7 source with its shipped binary: removed the versionRVA gate on the game-singleton direct chain so 0.16.8 uses the direct chain instead of a 1.5GB blind scan; added luaBridgeAutoConnect / luaBridgeDetectVersion JS APIs and autoStage/direct diagnostics. v15.7: game-singleton direct chain restored. v15: lua bridge auto-recovery for stripped games via disassembly signature validation; VansonMod-style native iOS system colors; Liquid Glass lag fixed; memory browser unbounded; console error fixed; float ball rewritten. v14: nearby search chaining fix, script editor, JSContext guards. v13: gglua/GameGuardian parity and TrollStore tipa kept.
+Description: H5GG v15.9 Studio - iOS mod engine with automatic host-Lua bridge. v15.9 CRASH FIX: detectLuaVersion no longer misidentifies the game as Lua 5.1 when dlsym hits H5GG's own embedded Lua 5.1 engine (version anchor 502.0 now takes priority); all lua_* function pointers belonging to H5GG itself are filtered out at dlsym/symtab/refine/RESOLVE stages; autoConnect no longer overwrites a user-selected 5.2 with a mistaken 5.1 (which skipped the direct chain and triggered a 1.5GB blind scan + crash on fake states); verify only reports success when truly validated; cross-process attach mode now short-circuits with a clear message instead of hanging. v15.8: ONE-TAP auto-connect entering the bridge page; v15.7: game-singleton direct chain restored. v15.7: game-singleton direct chain restored. v15: lua bridge auto-recovery for stripped games via disassembly signature validation; VansonMod-style native iOS system colors; Liquid Glass lag fixed; memory browser unbounded; console error fixed; float ball rewritten. v14: nearby search chaining fix, script editor, JSContext guards. v13: gglua/GameGuardian parity and TrollStore tipa kept.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.9.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.9.0-studio_iphoneos-arm.deb"
