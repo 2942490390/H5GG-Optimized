@@ -5,7 +5,7 @@ set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${IOS_SDK:-/opt/ios-sdks/iPhoneOS13.7.sdk}"
-LIBCXX="${LIBCXX_INCLUDE:-/tmp/libcxx-git/include}"
+LIBCXX="${LIBCXX_INCLUDE:-/tmp/libcxx18}"
 TARGET="arm64-apple-ios13.7"
 MINVER="11.0"
 BUILD="$ROOT/build/objects"
@@ -17,7 +17,7 @@ CXXINC=""
 if [ -f "$LIBCXX/algorithm" ]; then CXXINC="-nostdinc++ -isystem $LIBCXX"; fi
 mkdir -p "$BUILD" "$DEBDIR/DEBIAN" "$DEBDIR/usr/lib"
 
-BASE="clang -target $TARGET -isysroot $SDK -mios-version-min=$MINVER -fvisibility=hidden -O2 -w -Wno-everything $CXXINC"
+BASE="clang -target $TARGET -isysroot $SDK -mios-version-min=$MINVER -fvisibility=hidden -O2 -w -Wno-everything -D_LIBCPP_PSTL_CPU_BACKEND_SERIAL $CXXINC"
 OBJC="$BASE -std=c++11 -fobjc-arc -fobjc-runtime=ios-$MINVER"
 
 echo "==> 清理旧目标文件"
@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 15.6.0-studio
+Version: 15.8.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v15.4 Studio - iOS mod engine. v15.4 fixes: bridge candidate sheet now scrollable with readable rows (16 lua_State candidates no longer overlap/clip); theme deep/light/system detection fixed (use main-screen trait, persist choice) and liquid-glass tab pill slides with spring animation; nearby-search sheet remembers only last nearby input (not the exact-search value) and is empty on first use; memory jump scrolls to highlighted base row with animation; script run page adds native file picker for device .js/.html; online-URL/HTML input switched to async native prompt (fix WebThread deadlock freeze/crash); HTML runs as full-window swap and the float ball is re-brought to front so long-press returns to main UI. v15: lua bridge auto-recovery for stripped games (disassembly signature validation of sky profile offsets against Sky-iOS-Gold arm64 - gettop/settop/type verified) fixes bridge init failure on 光遇; VansonMod-style native iOS system colors (systemBlue/orange/green + dynamic labels); fixed Liquid Glass lag (cached UIVisualEffect, removed animated aurora blobs, thin material); fixed page freeze; memory browser range unbounded (512 rows + infinite paging, no 22-row cap); tap address opens edit-value dialog for all types (no longer jumps to address); console error fixed (host-mode detection no longer relies on global gLuaConsole); float ball rewritten (weak-captured timer, no retain cycle/leak, long-press returns to main UI and fully closes HTML runner); v14: nearby search cross-type chaining fix, script editor input restored, JSContext main-thread guards, multi-type live values, compact UI, Sky event templates; v13 gglua/GameGuardian parity and TrollStore tipa kept.
+Description: H5GG v15.8 Studio - iOS mod engine with automatic host-Lua bridge. v15.8: ONE-TAP auto-connect - entering the bridge page now automatically detects Lua version, resolves Lua C API, locates and binds the main lua_State (game-singleton direct chain first), verifies and installs helpers; no more manual init/scan/set-state/validate steps. Synced v15.7 source with its shipped binary: removed the versionRVA gate on the game-singleton direct chain so 0.16.8 uses the direct chain instead of a 1.5GB blind scan; added luaBridgeAutoConnect / luaBridgeDetectVersion JS APIs and autoStage/direct diagnostics. v15.7: game-singleton direct chain restored. v15: lua bridge auto-recovery for stripped games via disassembly signature validation; VansonMod-style native iOS system colors; Liquid Glass lag fixed; memory browser unbounded; console error fixed; float ball rewritten. v14: nearby search chaining fix, script editor, JSContext guards. v13: gglua/GameGuardian parity and TrollStore tipa kept.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.6.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"

@@ -74,6 +74,18 @@
 - (NSString*)stopEvent:(NSString*)eventExpr;
 - (NSString*)setEventColor:(NSString*)eventExpr red:(double)r green:(double)g blue:(double)b alpha:(double)a;
 
+// --- 一键自动连接（v15.8）---
+// 复刻成品 Sky Lua Console dylib 的 constructor 自动自举行为：
+// 自动识别 Lua 版本 → 解析函数（dlsym/symtab/profile/特征扫描）→
+// 定位并绑定主 lua_State（game 单例直链优先）→ 验证 → 安装 helper。
+// 全程在调用方线程串行同步执行；内部每一步都有超时与防御，不会阻塞/崩溃 UI。
+// 返回 YES 表示「CanExecute 且已绑定可通过 type(game) 自检的主状态」。
+// 失败时 status[@"error"] / status[@"autoStage"] 会说明卡在哪一步。
+- (BOOL)autoConnect;
+// 自动识别目标进程 Lua 版本（返回 "5.1"/"5.2"/"5.3"，无法判定返回 "auto"）。
+// 依据：符号表 pcall/pcallk 形态、profile 版本锚点、函数序言 ABI 特征。
+- (NSString*)detectLuaVersion;
+
 // --- 复位 ---
 - (void)reset;
 

@@ -115,6 +115,9 @@ JSExportAs(luaBridgeGetGlobal, -(id)luaBridgeGetGlobal:(NSString*)name);
 JSExportAs(luaBridgeStartEvent, -(NSString*)luaBridgeStartEvent:(NSString*)name);
 -(int)luaBridgeDlsym;
 JSExportAs(luaBridgeSetOffsets, -(BOOL)luaBridgeSetOffsets:(NSDictionary*)offsets);
+// [v15.8] 一键自动连接 / 自动识别版本：复刻成品 dylib constructor 自动自举
+-(BOOL)luaBridgeAutoConnect;
+-(NSString*)luaBridgeDetectVersion;
 
 // ============================================================
 // 窗口布局 API：可调节大小 / 全屏 / 缩放百分比 / 横屏自适应
@@ -1302,6 +1305,16 @@ static id H5GGRunnerShared(void)
 -(NSString*)luaBridgeStartEvent:(NSString*)name
 {
     return [[self hostLuaBridge] startEvent:name] ?: @"";
+}
+
+// [v15.8] 一键自动连接 / 自动版本识别
+-(BOOL)luaBridgeAutoConnect
+{
+    return [[self hostLuaBridge] autoConnect];
+}
+-(NSString*)luaBridgeDetectVersion
+{
+    return [[self hostLuaBridge] detectLuaVersion] ?: @"auto";
 }
 
 // 窗口布局 API

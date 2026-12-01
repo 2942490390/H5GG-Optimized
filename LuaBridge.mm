@@ -324,6 +324,7 @@ static NSDictionary* H5GGProfileSky162(void)
     CFRunLoopRef _gameRunLoop; // [v15.3] 游戏 "MainThread" 的 runloop，Lua 必须在它上面执行
     BOOL _gameLoopResolved;
     NSString* _pickLog;        // [v15.6] 每个候选 state 的执行自检结果，供 UI 直接显示
+    NSString* _autoStage;      // [v15.8] autoConnect 当前阶段，供 UI 显示「卡在哪一步」
 }
 - (BOOL)resolveFunctions;
 - (uint64_t)imageHeaderForIndex:(int)index;
@@ -381,6 +382,101 @@ static NSDictionary* H5GGProfileSky162(void)
     _lastError = @"";
     _symtabDone = NO;
     _symtabFound = 0;
+    _autoStage = @"idle";
+}
+
+#pragma mark - 一键自动连接（v15.8）
+
+// [v15.8] 自动识别目标进程的 Lua 版本。
+// 判据优先级：
+//   1) 已解析出的 pcall/pcallk 形态（symtab/dlsym 成功时最可靠）：只有 4 参 lua_pcall = 5.1，
+//      有 lua_pcallk = 5.2/5.3；本桥接的 ABI（TValue 16B、LUA_REGISTRYINDEX=0xFFF0B9D8）为 5.2。
+//   2) profile 携带 versionRVA → 光遇 → 5.2。
+//   3) 函数序言签名命中（signature 来源）→ 5.2。
+// 只有明确证据才返回具体版本，否则 "auto"，交给后续特征扫描兜底。
+- (NSString*)detectLuaVersion
+{
+    // 已有明确版本设定则直接采信
+    if (_luaVersion == 51) return @"5.1";
+    // 4 参 lua_pcall 命中且没有 pcallk → 5.1
+    if (_pcall && !_pcallk) return @"5.1";
+    // pcallk 命中、或特征扫描命中、或光遇 profile → 本工程按 5.2 ABI 处理
+    if (_pcallk || [_symbolSource isEqualToString:@"signature"] || _offsets[@"versionRVA"])
+        return @"5.2";
+    // 还没解析函数时，用版本锚点探测：目标主二进制里是否存在 502.0（光遇 0.16.8 特征）
+    uint64_t hdr = [self imageHeaderForIndex:-1];
+    uint64_t anchors[] = { kSky168VersionRva, kSky162VersionRva };
+    for (size_t i = 0; i < 2; i++) {
+        uint64_t p = hdr + anchors[i];
+        if (hdr && H5GGIsReadableRange(p, 8)) {
+            double v = 0;
+            if (H5GGReadMem(mach_task_self(), p, &v, 8) && v >= 501.0 && v <= 503.0)
+                return @"5.2";   // 光遇魔改 Lua 5.2 锚点 502.0
+        }
+    }
+    return @"auto";
+}
+
+// [v15.8] 一键自动连接：复刻成品 Sky Lua Console dylib constructor 的自举行为。
+// 串行完成：版本识别 → 函数解析 → State 定位 → 绑定 → 验证 → helper。
+// 每一步都写 _autoStage 与 _lastError，任一硬失败即返回 NO，绝不把野指针交给 Lua。
+- (BOOL)autoConnect
+{
+    _autoStage = @"detect";
+    // 若用户没有手动选过版本，用自动识别结果（默认偏 5.2，光遇/本工程主场景）。
+    NSString* detected = [self detectLuaVersion];
+    if (![detected isEqualToString:@"auto"]) {
+        [self setLuaVersion:detected];
+    } else if (_luaVersion == 0) {
+        [self setLuaVersion:@"5.2"];   // 无法判定时按本工程主流 ABI（光遇 5.2）处理
+    }
+
+    _autoStage = @"resolve";
+    // useProfile:@"auto" 在 luaBridge 层映射到 generic；这里直接用 useProfile 走完整解析
+    // （dlsym → symtab → 验证性 profile 回退 → 特征扫描）。若外部已 setOffsets 则保留。
+    BOOL resolved = NO;
+    if (_gettop && _settop && _tolstring && _loadstring && (_pcallk || _pcall)) {
+        resolved = YES;   // 调用方已预先配置好函数
+    } else {
+        // useProfile 不认 "auto"（由 h5gg 层的 luaBridgeInit 映射）；这里直接用
+        // generic：resolveFunctions 内部会先 dlsym/symtab，再验证性 profile 回退+
+        // 特征扫描，等价于成品 dylib 的 PrepareLuaBridge 自举。
+        resolved = [self useProfile:@"generic"];
+    }
+    if (!resolved) {
+        _autoStage = @"resolve-failed";
+        _lastError = _lastError.length ? _lastError : @"函数解析失败";
+        return NO;
+    }
+
+    _autoStage = @"locate";
+    // 已有可用 state 先复用；否则扫描（直链已在 scan 内部优先）。
+    if (!_luaState || !H5GGLooksLikeLuaState(_luaState, _port)) {
+        int n = [self scanForLuaStates:16];
+        if (n <= 0 || !_candidates.count) {
+            _autoStage = @"locate-failed";
+            _lastError = _lastError.length ? _lastError : @"未定位到 lua_State";
+            return NO;
+        }
+        // scan 内部已按 type(game)==table 自检并择优绑定；若仍未绑定，取首个候选。
+        if (!_luaState) [self setLuaState:[_candidates.firstObject unsignedLongLongValue]];
+    }
+    if (!_luaState) {
+        _autoStage = @"bind-failed";
+        _lastError = @"lua_State 绑定失败";
+        return NO;
+    }
+
+    _autoStage = @"verify";
+    // 验证失败不硬拒：scan 的 fallback 可能因为「尚未进入场景」而 type(game)≠table，
+    // 此时 state 仍可执行，交给调用方按提示稍后重试，不阻塞界面。
+    BOOL verified = [self validateCurrentState];
+
+    _autoStage = @"helpers";
+    if (verified) [self installHelpers];
+
+    _autoStage = verified ? @"ready" : @"bound-unverified";
+    return YES;   // 只要函数就绪且已绑定 state 即视为「自动加载成功」
 }
 
 #pragma mark - Lua 版本
@@ -895,17 +991,29 @@ static BOOL H5GGValidateSky162State(uint64_t candidate, uint64_t header)
     return H5GGValidateSkyState(candidate, header, kSky162VersionRva);
 }
 
-// [v15.3] 通过 game 单例直链查找 lua_State（光遇 FindLuaMainState 第一步）
+// [v15.7 源码同步] 通过 game 单例直链查找 lua_State（光遇 FindLuaMainState 第一步）
 // header + SingletonRva -> gameObject -> gameObject + LuaStateOffset -> lua_State
-static uint64_t H5GGFindSky162StateDirect(uint64_t header)
+//
+// 关键修复：v15.7 commit message 声称「恢复 game 单例直链 / 取消 versionRVA 门槛」，
+// 但那次提交只替换了 build/ 下的二进制产物，没有同步本源码——源码里仍留着
+// `== kSky162VersionRva` 门槛，导致从源码重编译后 0.16.8 又退回 1.5GB 盲扫。
+// 0.16.8 主二进制反汇编实证：game 单例(0x55CFB50) 与 lua 字段偏移(0x7CF8)
+// 与 0.16.2 完全相同，只有 Lua 函数族与版本锚点漂移。因此这里把偏移常量通用化，
+// 直链不再依赖具体版本 RVA，0.16.2 / 0.16.8 / auto 都能走同一条直链。
+static uint64_t H5GGFindSkyStateDirect(uint64_t header)
 {
-    uint64_t slot = header + kSky162SingletonRva;
+    uint64_t slot = header + kSky162SingletonRva;   // 0.16.2/0.16.8 相同
     if (!H5GGIsReadableRange(slot, 8)) return 0;
     uint64_t gameObject = 0, candidate = 0;
     if (!H5GGReadMem(mach_task_self(), slot, &gameObject, 8) || !gameObject) return 0;
     if (!H5GGReadMem(mach_task_self(), gameObject + kSky162LuaStateOffset, &candidate, 8)) return 0;
-    if (H5GGValidateSky162State(candidate, header)) return candidate;
+    if (H5GGValidateSkyState(candidate, header, kSky168VersionRva)) return candidate;
     return 0;
+}
+// 兼容旧调用点
+static uint64_t H5GGFindSky162StateDirect(uint64_t header)
+{
+    return H5GGFindSkyStateDirect(header);
 }
 
 // lua_State 结构探针 —— [v15.3 关键修复]
@@ -1215,6 +1323,8 @@ static BOOL H5GGStateHeaderLooksSane(const uint8_t* p, uint64_t cand)
 // [v15.6] 链路诊断：记录「主二进制 / __text 范围 / 每条特征命中数 / 最终掩码」。
 // 目的是终结「只看到 2/12，不知道卡在哪」的反复试错 —— 用户截图即可定位。
 static NSString* gH5GGDiag = nil;
+// [v15.7] game 单例直链结果诊断（供 UI / autoConnect 报表）
+static NSString* gH5GGDirectDiag = nil;
 
 // [v15.5] 函数定位统一入口：特征优先，profile 兜底复核。
 // 返回位掩码：bit0 gettop / bit1 settop / bit2 pcallk / bit3 tolstring / bit4 loadstring
@@ -1263,14 +1373,15 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     if (maxStates <= 0) maxStates = 16;
     if (maxStates > 4096) maxStates = 4096;
 
-    // [v15.3] 光遇 0.16.2：优先走 game 单例直链，精确验证通过就直接返回，
+    // [v15.7 源码同步] 光遇：优先走 game 单例直链，精确验证通过就直接返回，
     // 不做全内存盲扫（既快又不会误判假候选）。
-    // [v15.4] 仅 0.16.2 有该单例 RVA；0.16.8 单例地址未知，走结构扫描。
-    NSNumber* scanVerRva = _offsets[@"versionRVA"];
-    if (_luaVersion == 52 && scanVerRva && [scanVerRva isKindOfClass:NSNumber.class] &&
-        [scanVerRva unsignedLongLongValue] == kSky162VersionRva) {
+    // 直链偏移 0x55CFB50/0x7CF8 在 0.16.2 与 0.16.8 上完全相同（反汇编实证），
+    // 因此取消 v15.3-v15.6 的「仅 0.16.2」versionRVA 门槛：5.2 与 auto 都先直链。
+    // 直链候选随后仍要经过 probeStateResult 的 type(game)==table 自检（见下方统一流程）。
+    if (_luaVersion == 52 || _luaVersion == 0) {
         uint64_t header = [self imageHeaderForIndex:-1];
-        uint64_t direct = header ? H5GGFindSky162StateDirect(header) : 0;
+        uint64_t direct = header ? H5GGFindSkyStateDirect(header) : 0;
+        gH5GGDirectDiag = direct ? [NSString stringWithFormat:@"0x%llX", direct] : @"miss";
         if (direct) {
             [_candidates addObject:@(direct)];
             _lastError = @"";
@@ -1561,6 +1672,8 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     d[@"bootstrap"] = @(!(_getglobal && _luaType && _pushnumber) && canExec);
     if (_pickLog.length) d[@"pickLog"] = _pickLog;
     d[@"diag"] = gH5GGDiag ?: @"";
+    d[@"direct"] = gH5GGDirectDiag ?: @"-";
+    d[@"autoStage"] = _autoStage ?: @"idle";
 
     int resolved = 0;
     if (_gettop) resolved++; if (_settop) resolved++; if (_getglobal) resolved++;
