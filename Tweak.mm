@@ -76,6 +76,7 @@ GVData* PGVSharedData = &StaticGVSharedData;
 // [v10] 内存工具：地址行 / 内存查看 / 收藏页 / 指针链面板 / Hex
 #include "H5GGMemoryUI.h"
 #include "H5GGRunner.h"   // [v11] 原版 HTML/JS 运行时
+#include "H5GGWKRunner.h"  // [v17] WKWebView 页面运行器（不遮挡宿主/悬浮球）
 
 //原生 Lua 调试控制台（dylib 内输入框 + 执行 + 输出）
 #include "LuaConsole.h"
@@ -90,6 +91,9 @@ INCTXT(Menu, "Index.html");
 INCTXT(MenuEn, "Index-en.html");
 
 INCTXT(H5GG_JQUERY_FILE, "jquery.min.js");
+
+// [v17] WKWebView 页面运行器的 h5gg 兼容桥（独立资源，方便日后更新维护）
+INCTXT(H5GG_WKSHIM, "resources/h5gg-wk-shim.js");
 
 //定义悬浮按钮和悬浮菜单全局变量, 防止被自动释放
 UIWindow* floatWindow=NULL;

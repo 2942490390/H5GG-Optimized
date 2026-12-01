@@ -886,9 +886,40 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // 4. 脚本 IDE（内嵌自研 H5 页面）
 // ===========================================================================
 @interface H5GGScriptVC : H5GGPageVC
+@property (nonatomic, strong) UITextField* urlField;
+@property (nonatomic, strong) UIButton* openUrlBtn;
+@property (nonatomic, strong) UIButton* jsBtn;
+@property (nonatomic, strong) UIButton* homeBtn;
 @end
 @implementation H5GGScriptVC
+
+- (NSString*)defaultHome {
+    return @"https://github.com/KanapoXY/h5gg-ios27";
+}
+
 - (void)buildContent {
+    // [v17] 原生运行工具栏：在线地址输入框 + JS脚本 / H5主页 / 打开 按钮。
+    // 彻底绕开 Index.html 里 prompt → WebThread 死锁崩溃的旧链路。
+    self.urlField = H5GGFld(@"输入网址 https:// 或点「H5主页」", 26);
+    self.urlField.keyboardType = UIKeyboardTypeURL;
+    self.urlField.tag = 70;
+    [self.scroll addSubview:self.urlField];
+
+    self.openUrlBtn = H5GGBtn(@"打开", [H5GGTheme accent], 26);
+    self.openUrlBtn.tag = 71;
+    [self.openUrlBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.openUrlBtn];
+
+    self.jsBtn = H5GGBtn(@"JS脚本", [H5GGTheme card2], 26);
+    self.jsBtn.tag = 72;
+    [self.jsBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.jsBtn];
+
+    self.homeBtn = H5GGBtn(@"H5主页", [H5GGTheme card2], 26);
+    self.homeBtn.tag = 73;
+    [self.homeBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.homeBtn];
+
     if (floatH5) {
         floatH5.frame = CGRectZero;
         floatH5.backgroundColor = [UIColor clearColor];
@@ -896,12 +927,185 @@ static dispatch_queue_t H5GGSearchQueue(void)
         [self.view addSubview:floatH5];
     }
 }
+
+- (void)runAction:(UIButton*)b {
+    if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
+    [self.view endEditing:YES];
+    if (b.tag == 71) {           // 打开网址
+        NSString* u = [self.urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!u.length) { [H5GGNativeToast show:@"请先输入网址"]; return; }
+        if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"]) u = [@"https://" stringByAppendingString:u];
+        [h5gg openURL:u title:u];
+        [H5GGNativeToast show:@"已在网页视图打开（长按悬浮球切回）"];
+    } else if (b.tag == 72) {    // JS脚本：运行编辑器里的代码
+        NSString* code = @"";
+        // 从 Index.html 编辑器取代码（若 JSContext 可用）
+        @try {
+            JSContext* ctx = floatH5.jscontext;
+            JSValue* v = ctx[@"document"][@"getElementById"];
+            if (v) code = [[ctx evaluateScript:@"(document.getElementById('code')||{}).value||''"] toString] ?: @"";
+        } @catch (NSException* e) { code = @""; }
+        if (!code.length) code = @"console.log('H5GG JS 运行正常');";
+        [h5gg openJS:code title:@"JS脚本"];
+        [H5GGNativeToast show:@"已运行 JS（长按悬浮球切回）"];
+    } else if (b.tag == 73) {    // H5主页
+        NSString* u = [self defaultHome];
+        self.urlField.text = u;
+        [h5gg openURL:u title:@"H5主页"];
+        [H5GGNativeToast show:@"已打开 H5 主页（长按悬浮球切回）"];
+    }
+}
+
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    // [v12] 高度要扣掉 Tab 预留，否则 HTML 页最后一行（控制台底部）被 Tab 栏压住，
-    // 看起来就是"UI 层布局错误遮挡"。
     CGFloat reserve = H5GGTabReserve(self.view.bounds.size);
-    if (floatH5) floatH5.frame = CGRectMake(0, 0, w, MAX(80, h - reserve));
+    CGFloat pad = 6, gap = 5;
+    CGFloat toolbarY = 4, toolbarH = 26;
+    CGFloat btnW = 56;
+    CGFloat urlW = MAX(80, w - 2*pad - 3*gap - 3*btnW);
+    self.urlField.frame = CGRectMake(pad, toolbarY, urlW, toolbarH);
+    CGFloat bx = pad + urlW + gap;
+    self.openUrlBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH); bx += btnW + gap;
+    self.jsBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH); bx += btnW + gap;
+    self.homeBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH);
+
+    CGFloat ideTop = toolbarY + toolbarH + 6;
+    if (floatH5) floatH5.frame = CGRectMake(0, ideTop, w, MAX(80, h - ideTop - reserve));
+}
+@end
+
+// ===========================================================================
+// 4.5 事件模板选择器（v17：1337 事件，中英文实时搜索，数据来自 SkyEvents.json）
+// ===========================================================================
+@interface H5GGEventPickerView : UIView <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
+@property (nonatomic, strong) NSArray<H5GGEventEntry*>* allItems;
+@property (nonatomic, strong) NSArray<H5GGEventEntry*>* items;
+@property (nonatomic, strong) UITableView* table;
+@property (nonatomic, strong) UITextField* searchField;
+@property (nonatomic, strong) UIView* card;
+@property (nonatomic, copy) void (^onPick)(H5GGEventEntry*);
+@end
+
+@implementation H5GGEventPickerView
+
+- (instancetype)initWithEvents:(NSArray<H5GGEventEntry*>*)events onPick:(void(^)(H5GGEventEntry*))pick {
+    if (self = [super initWithFrame:CGRectZero]) {
+        self.allItems = events ?: @[];
+        self.items = self.allItems;
+        self.onPick = pick;
+        self.backgroundColor = [UIColor clearColor];
+
+        UIView* dim = [[UIView alloc] init];
+        dim.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.5];
+        UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)];
+        [dim addGestureRecognizer:tap];
+        [self addSubview:dim];
+        self.tag = 1901;  // dim
+
+        UIView* card = [[UIView alloc] init];
+        card.backgroundColor = [H5GGTheme card];
+        card.layer.cornerRadius = 14;
+        card.layer.masksToBounds = YES;
+        card.layer.borderWidth = 0.6;
+        card.layer.borderColor = [[H5GGTheme accent] colorWithAlphaComponent:0.35].CGColor;
+        [self addSubview:card];
+        self.card = card;
+
+        UILabel* title = H5GGLbl(@"事件模板 · 支持中文功能 / 英文名称搜索", 12, YES, [H5GGTheme accent]);
+        title.tag = 1910;
+        [card addSubview:title];
+
+        UITextField* sf = H5GGFld(@"搜索：如「充能」或 AvatarChargeEnergy", 30);
+        sf.returnKeyType = UIReturnKeyDone;
+        [sf addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+        [card addSubview:sf];
+        self.searchField = sf;
+
+        UITableView* tv = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+        tv.dataSource = self;
+        tv.delegate = self;
+        tv.backgroundColor = [UIColor clearColor];
+        tv.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+        tv.separatorColor = [H5GGTheme separator];
+        tv.rowHeight = 46;
+        tv.tableFooterView = [UIView new];
+        if (@available(iOS 11.0, *)) tv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        [card addSubview:tv];
+        self.table = tv;
+
+        UIButton* cancel = H5GGBtn(@"取消", [H5GGTheme card2], 32);
+        [cancel addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:cancel];
+    }
+    return self;
+}
+
+- (void)searchChanged:(UITextField*)tf {
+    self.items = [[H5GGEventStore shared] search:tf.text ?: @""];
+    [self.table reloadData];
+}
+
+- (NSInteger)tableView:(UITableView*)tv numberOfRowsInSection:(NSInteger)s { return self.items.count; }
+
+- (UITableViewCell*)tableView:(UITableView*)tv cellForRowAtIndexPath:(NSIndexPath*)ip {
+    static NSString* cid = @"EventCell";
+    UITableViewCell* c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) {
+        c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        c.textLabel.font = [H5GGTheme font:12.5 bold:YES];
+        c.textLabel.textColor = [H5GGTheme text];
+        c.detailTextLabel.font = [H5GGTheme mono:9.5 bold:NO];
+        c.detailTextLabel.textColor = [H5GGTheme text2];
+        c.backgroundColor = [UIColor clearColor];
+        c.contentView.backgroundColor = [UIColor clearColor];
+    }
+    H5GGEventEntry* e = self.items[ip.row];
+    c.textLabel.text = e.cnName.length ? e.cnName : e.name;
+    NSString* sub = [e.name isEqualToString:e.cnName] ? @"" : e.name;
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %lu 参数", sub, (unsigned long)e.params.count];
+    return c;
+}
+
+- (void)tableView:(UITableView*)tv didSelectRowAtIndexPath:(NSIndexPath*)ip {
+    H5GGEventEntry* e = self.items[ip.row];
+    void (^cb)(H5GGEventEntry*) = self.onPick;
+    [self dismiss];
+    if (cb) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ cb(e); });
+}
+
+- (void)dismiss {
+    [self endEditing:YES];
+    [UIView animateWithDuration:0.15 animations:^{ self.alpha = 0; } completion:^(BOOL f){ [self removeFromSuperview]; }];
+}
+
+- (void)layoutInBounds:(CGRect)bounds {
+    self.frame = bounds;
+    [self viewWithTag:1901].frame = bounds;
+    CGFloat w = MIN(bounds.size.width - 20, 440);
+    CGFloat h = bounds.size.height * 0.78;
+    CGFloat x = (bounds.size.width - w) / 2;
+    CGFloat y = (bounds.size.height - h) / 2;
+    self.card.frame = CGRectMake(x, y, w, h);
+    CGFloat pad = 12;
+    [[self.card viewWithTag:1910] setFrame:CGRectMake(pad, 8, w - 2*pad, 20)];
+    self.searchField.frame = CGRectMake(pad, 32, w - 2*pad, 30);
+    // 底部取消按钮
+    UIButton* cancel = nil;
+    for (UIView* v in self.card.subviews) if ([v isKindOfClass:UIButton.class]) { cancel = (id)v; break; }
+    cancel.frame = CGRectMake(pad, h - 42, w - 2*pad, 32);
+    self.table.frame = CGRectMake(pad, 68, w - 2*pad, h - 68 - 48);
+}
+
++ (void)showEvents:(NSArray<H5GGEventEntry*>*)events onPick:(void(^)(H5GGEventEntry*))pick {
+    H5GGOnMain(^{
+        UIWindow* host = H5GGAlertHostWindow();
+        if (!host) return;
+        H5GGEventPickerView* v = [[H5GGEventPickerView alloc] initWithEvents:events onPick:pick];
+        [host addSubview:v];
+        [host bringSubviewToFront:v];
+        [v layoutInBounds:host.bounds];
+        [v.searchField becomeFirstResponder];
+    });
 }
 @end
 
@@ -909,7 +1113,6 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // 5. 宿主 Lua 桥接（带日志与结果反馈）
 // ===========================================================================
 @interface H5GGBridgeVC : H5GGPageVC
-@property (nonatomic, strong) UITextView* codeView;
 @property (nonatomic, strong) UITextView* logView;
 @property (nonatomic, strong) UITextField* stateField;
 @property (nonatomic, strong) UILabel* statusLabel;
@@ -945,10 +1148,13 @@ static dispatch_queue_t H5GGSearchQueue(void)
         vx += 48;
     }
 
-    NSArray* specs = @[@"初始化",@"解析符号",@"扫描状态",@"设置State",@"验证",@"安装Helper",@"执行",@"事件模板"];
+    // [v17] 精简按钮：去掉「安装Helper」（自动连接已内置安装），保留核心操作
+    // 顺序：初始化 / 解析符号 / 扫描状态 / 设置State / 验证 / 执行 / 事件模板
+    NSArray* specs = @[@"初始化",@"解析符号",@"扫描状态",@"设置State",@"验证",@"执行",@"事件模板"];
     NSMutableArray* bs = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        UIButton* b = H5GGBtn(specs[i], i == 6 ? [H5GGTheme accent] : [H5GGTheme card2], 26);
+        BOOL isEvent = (i == 6);
+        UIButton* b = H5GGBtn(specs[i], isEvent ? [H5GGTheme accent2] : [H5GGTheme card2], 26);
         b.tag = 20 + i;
         [b addTarget:self action:@selector(action:) forControlEvents:UIControlEventTouchUpInside];
         [self.scroll addSubview:b];
@@ -956,8 +1162,11 @@ static dispatch_queue_t H5GGSearchQueue(void)
     }
     self.actionButtons = bs;
 
-    self.stateField = H5GGFld(@"lua_State 地址，如 0x16bcd1234", 28);
+    // [v17] State 输入框移到版本芯片行（5.3 按钮右边），缩短，不再独占中间大块空间
+    self.stateField = H5GGFld(@"State 0x…", 22);
     self.stateField.tag = 30;
+    self.stateField.font = [H5GGTheme mono:10 bold:NO];
+    self.stateField.keyboardType = UIKeyboardTypeASCIICapable;
     [self.scroll addSubview:self.stateField];
 
     self.logView = [[UITextView alloc] init];
@@ -970,19 +1179,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
     self.logView.tag = 31;
     [self.scroll addSubview:self.logView];
 
-    self.codeView = [[UITextView alloc] init];
-    self.codeView.backgroundColor = [H5GGTheme card];
-    self.codeView.textColor = [H5GGTheme text];
-    self.codeView.font = [H5GGTheme mono:10.5 bold:NO];
-    self.codeView.text = @"local e = game:eventBarn():AddEventByMetaName(\"AvatarChargeEnergy\")\ne:addAmount(1.0); e:duration(1.0); e:chargeBreath(true); e:Start(0)";
-    self.codeView.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.codeView.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.codeView.spellCheckingType = UITextSpellCheckingTypeNo;
-    self.codeView.layer.cornerRadius = 8;
-    self.codeView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
-    self.codeView.tag = 40;
-    [self.scroll addSubview:self.codeView];
-
+    // [v17] 已移除桥接页底部代码区：写 Lua 请到「控制台」页（代码框更大、支持格式化/清空）
     // [v15.8] 自动加载：进入桥接页后自动完成「识别版本→解析函数→定位并绑定
     // lua_State→验证→装 helper」，无需再手动逐步点击。下方按钮保留为手动兜底。
     [self log:@"自动连接 Lua 环境中…（无需手动初始化/设置）"];
@@ -1137,10 +1334,21 @@ static dispatch_queue_t H5GGSearchQueue(void)
             return;
         }
         case 3: {
+            // [v17] 设置 State 后自动验证 + 自动执行探针，无需再点「执行」
             NSString* s = self.stateField.text;
             if (!s.length) { msg = @"请填写 lua_State 地址"; break; }
             ok = [h5gg luaBridgeSetState:s];
-            msg = ok ? [NSString stringWithFormat:@"已设置 lua_State %@", s] : @"设置失败：地址无效";
+            if (!ok) { msg = @"设置失败：地址无效"; break; }
+            BOOL verified = [h5gg luaBridgeValidate];
+            [self log:[NSString stringWithFormat:@"已设置 State %@ · 自动验证 %@", s, verified ? @"✓" : @"⚠"]];
+            // 自动执行一段只读探针，确认 Lua 通道真的可用（不改动游戏状态）
+            NSString* probe = @"return type(game)";
+            NSString* r = [h5gg luaBridgeExec:probe];
+            if (r.length == 0) {
+                msg = [NSString stringWithFormat:@"已设置并自动执行成功（%@）", s];
+            } else {
+                msg = [NSString stringWithFormat:@"已设置 %@ · 自动执行：%@", s, r];
+            }
             break;
         }
         case 4: {
@@ -1149,34 +1357,48 @@ static dispatch_queue_t H5GGSearchQueue(void)
             break;
         }
         case 5: {
-            NSString* r = [h5gg luaBridgeInstallHelpers];
+            // [v17] 「执行」改为跳转到控制台页（代码框更大、支持格式化/清空）
+            msg = @"已跳转到控制台，请在宿主 Lua 模式编辑并执行代码";
             ok = YES;
-            msg = r.length ? r : @"Helper 已安装";
+            if (self.owner && [self.owner respondsToSelector:@selector(switchToTab:)])
+                [self.owner performSelector:@selector(switchToTab:) withObject:@5];
             break;
         }
         case 6: {
-            NSString* code = self.codeView.text ?: @"";
-            if (!code.length) { msg = @"代码为空"; break; }
-            NSString* r = [h5gg luaBridgeExec:code];
-            ok = (r.length == 0);
-            msg = ok ? @"执行成功" : [NSString stringWithFormat:@"执行失败: %@", r];
-            break;
-        }
-        case 7: {
-            // [v14] 事件模板：从 lua事件详细.md (1337 事件) 抽取的常用事件里选择，生成可编辑模板
+            // [v17] 事件模板：1337 条（来自 SkyEvents.json），带中英文搜索的选择器
             __weak H5GGBridgeVC* ws = self;
-            NSMutableArray* items = [NSMutableArray array];
-            for (H5GGEventEntry* entry in H5GGCommonEvents()) {
-                H5GGEventEntry* captured = entry;
-                NSString* sub = [NSString stringWithFormat:@"%lu 个参数", (unsigned long)entry.params.count];
-                [items addObject:[H5GGActionItem title:entry.name subtitle:sub icon:@"bolt.fill" handler:^{
-                    H5GGBridgeVC* ss = ws; if (!ss) return;
-                    ss.codeView.text = H5GGEventTemplate(captured);
-                    [ss log:[NSString stringWithFormat:@"已载入事件模板: %@", captured.name]];
-                }]];
-            }
-            [H5GGActionSheet showTitle:@"选择光遇事件模板" items:items];
-            ok = YES; msg = [NSString stringWithFormat:@"共 %lu 个常用事件", (unsigned long)items.count];
+            NSArray* events = [H5GGEventStore shared].allEvents;
+            [H5GGEventPickerView showEvents:events onPick:^(H5GGEventEntry* entry) {
+                H5GGBridgeVC* ss = ws; if (!ss) return;
+                NSString* code = H5GGEventTemplate(entry);
+                // 跳到控制台页 → 切到宿主 Lua → 填入模板代码
+                if (ss.owner && [ss.owner respondsToSelector:@selector(switchToTab:)]) {
+                    [ss.owner performSelector:@selector(switchToTab:) withObject:@5];
+                }
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    // 运行时取控制台页，避免依赖后定义的类类型（前向声明）
+                    id tc = ss.owner;
+                    NSArray* pages = [tc respondsToSelector:@selector(pages)] ? [tc valueForKey:@"pages"] : nil;
+                    if (pages.count > 5) {
+                        id cv = pages[5];
+                        id console = [cv respondsToSelector:@selector(console)] ? [cv valueForKey:@"console"] : nil;
+                        if (console) {
+                            [console setValue:@YES forKey:@"hostMode"];
+                            id seg = [console valueForKey:@"modeSwitch"];
+                            if ([seg respondsToSelector:@selector(setSelectedSegmentIndex:)]) [seg setSelectedSegmentIndex:1];
+                            id codeView = [console valueForKey:@"codeView"];
+                            if ([codeView respondsToSelector:@selector(setText:)]) [codeView performSelector:@selector(setText:) withObject:code];
+                            if ([console respondsToSelector:@selector(appendLine:isError:)]) {
+                                // appendLine:isError: 需要两个参数，用 NSInvocation 太重，走 performSelector 单参封装
+                                [console performSelector:@selector(logLine:) withObject:[NSString stringWithFormat:@"已载入事件模板：%@（%@）", entry.cnName, entry.name]];
+                            }
+                        }
+                    }
+                });
+                [ss log:[NSString stringWithFormat:@"已载入事件模板: %@", entry.name]];
+            }];
+            ok = YES;
+            msg = [NSString stringWithFormat:@"共 %lu 个事件模板", (unsigned long)events.count];
             break;
         }
     }
@@ -1228,7 +1450,6 @@ static dispatch_queue_t H5GGSearchQueue(void)
 
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height, pad = 6;
-    BOOL land = w > h;
     CGFloat y = 4;
     CGFloat gap = 5;
     NSInteger cols = 4;
@@ -1240,19 +1461,20 @@ static dispatch_queue_t H5GGSearchQueue(void)
     }
     y += 2 * (26 + gap) + 2;
 
+    // [v17] 版本芯片 + State 输入框同一行；State 放在 4 个芯片右侧，自适应剩余宽度
+    CGFloat chipEnd = pad + self.verChips.count * 48;
     for (NSInteger i = 0; i < (NSInteger)self.verChips.count; i++)
         [(UIView*)self.verChips[i] setFrame:CGRectMake(pad + i*48, y, 44, 22)];
-    y += 26;
+    CGFloat stateX = chipEnd + 2;
+    CGFloat stateW = MAX(90, w - pad - stateX);
+    self.stateField.frame = CGRectMake(stateX, y, stateW, 22);
+    y += 28;
 
-    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 44); y += 46;
-    self.stateField.frame = CGRectMake(pad, y, w - 2*pad, 26); y += 30;
+    self.statusLabel.frame = CGRectMake(pad, y, w - 2*pad, 44); y += 48;
 
+    // [v17] 日志区占满剩余空间（底部代码区已移除）
     CGFloat usableH = h - H5GGTabReserve(self.view.bounds.size);
-    CGFloat rest = MAX(120, usableH - y - 4);
-    CGFloat logH = land ? rest * 0.45 : rest * 0.34;
-    self.logView.frame = CGRectMake(pad, y, w - 2*pad, logH);
-    y += logH + 5;
-    self.codeView.frame = CGRectMake(pad, y, w - 2*pad, MAX(70, usableH - y - 2));
+    self.logView.frame = CGRectMake(pad, y, w - 2*pad, MAX(80, usableH - y - 4));
     self.scroll.contentSize = CGSizeMake(w, usableH);
 }
 
@@ -1825,30 +2047,30 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     BOOL land = pw > ph;
     self.tabBar.vertical = land;
 
-    // [v16] header：头像 + 标题/副标题 + 状态徽章 + S/M/L + 关闭
-    CGFloat headerH = 40;
+    // [v17] header 精简：缩小高度、收敛副标题，留出更多内容空间
+    CGFloat headerH = 32;
     self.header.frame = CGRectMake(6, 4, pw - 12, headerH);
     self.headerGlass.frame = self.header.bounds;
     UIView* hv = self.headerGlass.effectView.contentView;
     CGFloat hw = self.header.bounds.size.width;
     UIView* avatar = [hv viewWithTag:30];
-    avatar.frame = CGRectMake(7, (headerH - 26)/2, 26, 26);
-    self.headTitle.frame = CGRectMake(39, 4, hw - 150, 17);
-    self.headSubtitle.frame = CGRectMake(39, 21, hw - 150, 13);
-    self.statusBadge.frame = CGRectMake(hw - 118, 6, 44, 16);
-    // 尺寸胶囊 + 关闭，右对齐，每个宽 24
+    avatar.frame = CGRectMake(6, (headerH - 20)/2, 20, 20);
+    self.headTitle.frame = CGRectMake(31, 3, hw - 128, 15);
+    self.headSubtitle.frame = CGRectMake(31, 17, hw - 128, 12);
+    self.statusBadge.frame = CGRectMake(hw - 100, (headerH - 15)/2, 42, 15);
+    // 尺寸胶囊 + 关闭，右对齐
     NSInteger sizeTags[4] = {310, 311, 312, 302};
     for (int i = 0; i < 4; i++) {
         UIView* b = [hv viewWithTag:sizeTags[i]];
-        b.frame = CGRectMake(hw - 68 + i * 17, (headerH - 20)/2, 16, 20);
+        b.frame = CGRectMake(hw - 54 + i * 13, (headerH - 18)/2, 12, 18);
     }
 
     CGFloat top = headerH + 8;
 
     if (land) {
-        // [v16] 横屏三栏：左侧竖排 tab rail + 中间工作区 + 右侧工作区面板
+        // [v17] 右侧工作区仅在主页显示，其余页面隐藏并让出宽度
         CGFloat railW = 54;
-        CGFloat workW = (pw > 560) ? MIN(180, pw * 0.28) : 0;   // 窄屏不显示右栏
+        CGFloat workW = (pw > 560 && self.currentTab == 0) ? MIN(180, pw * 0.28) : 0;
         self.workPanel.hidden = (workW == 0);
         self.tabBar.frame = CGRectMake(4, top, railW, ph - top - 6);
         CGFloat midX = railW + 6;

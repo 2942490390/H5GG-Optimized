@@ -15,7 +15,7 @@ DEBDIR="$ROOT/build/deb"
 if [ ! -d "$SDK" ]; then echo "找不到 iOS SDK: $SDK" >&2; exit 1; fi
 CXXINC=""
 if [ -f "$LIBCXX/algorithm" ]; then CXXINC="-nostdinc++ -isystem $LIBCXX"; fi
-mkdir -p "$BUILD" "$DEBDIR/DEBIAN" "$DEBDIR/usr/lib"
+mkdir -p "$BUILD" "$DEBDIR/DEBIAN" "$DEBDIR/usr/lib" "$DEBDIR/usr/lib/H5GG"
 
 BASE="clang -target $TARGET -isysroot $SDK -mios-version-min=$MINVER -fvisibility=hidden -O2 -w -Wno-everything -D_LIBCPP_PSTL_CPU_BACKEND_SERIAL $CXXINC"
 OBJC="$BASE -std=c++11 -fobjc-arc -fobjc-runtime=ios-$MINVER"
@@ -52,7 +52,7 @@ echo "==> 链接 dylib"
 $BASE -dynamiclib -fuse-ld=/usr/bin/ld64.lld-18 \
     -Wl,-platform_version,ios,$MINVER,13.7 \
     -Wl,-install_name,/usr/lib/H5GG.dylib \
-    -framework Foundation -framework UIKit -framework JavaScriptCore \
+    -framework Foundation -framework UIKit -framework JavaScriptCore -framework WebKit \
     -framework CoreFoundation -framework SystemConfiguration \
     -framework CoreGraphics -framework QuartzCore -framework Security \
     -framework MobileCoreServices -lobjc -lc++ -lz \
@@ -72,20 +72,22 @@ fi
 
 echo "==> 打包 deb"
 cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
+# [v17] 事件模板数据（独立资源，方便日后更新维护，不写死在代码里）
+cp "$ROOT/resources/SkyEvents.json" "$DEBDIR/usr/lib/H5GG/SkyEvents.json"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 16.0.0-studio
+Version: 17.0.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v16.0 Studio - Lua bridge REWRITTEN to the exact proven Sky 0.16.8 no-hook direct chain from the user supplied FloatingWindowDylib source: function pointers are header+RVA arithmetic only (no dlsym that hits H5GG own embedded Lua 5.1, no symtab, no machine-code signature scan, no 1.5GB blind scan); lua_State found via game-singleton direct chain (0x55CFB50 -> +0x7CF8) with the full 9-step ValidateLuaMainState (stackLast equality, 502.0 version anchor, correct lua_State layout stackSize at +0x40); falls back to bounded 502.0 version-pointer scan. This fixes injection crash and auto-init hang. UI fully rebuilt to the supplied portrait/landscape reference: header with avatar/title/subtitle/status badge/S-M-L size pills/close, portrait top tab bar, landscape three-column (left rail + workspace + right info panel). Light/dark themes now use pure iOS native system dynamic colors (systemGroupedBackground, label, systemBlue...), auto-follow system appearance with no manual switch. v15.10: background auto-bootstrap. v15.9: crash fixes. v13: gglua/GameGuardian parity.
+Description: H5GG v17 Studio - UI & UX overhaul. Bridge page: State field moved next to the 5.3 version chip (short, not center), right work panel only on Home, compact header, helper button removed, set-State auto-executes, bottom code area removed. Event templates: 1337 events loaded from external SkyEvents.json (searchable by Chinese function name or English event name, updatable without recompile), picker jumps to console in host-Lua mode and fills the template. Fixed the template bug that generated invalid Lua (@"..." -> unexpected symbol near @). Console: taller code box, Clear-Input and Format buttons. Script page: fixed the Online-URL dialog freeze/crash by routing through native UI; added JS-Script and H5-Home buttons; HTML/JS/URL now render in a WKWebView inside the floating panel (NOT full-screen, host game and floating ball stay visible, long-press ball to return) - migrating UIWebView to WKWebView removes WebThread UIKit access that caused the not-responsive crash. Refreshed native system colors for better aesthetics. v16: exact Sky 0.16.8 no-hook direct chain. v15: auto-bootstrap & crash fixes.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.0.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.0.0-studio_iphoneos-arm.deb"

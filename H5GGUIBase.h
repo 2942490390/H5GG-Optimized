@@ -92,20 +92,81 @@ typedef NS_ENUM(NSInteger, H5GGThemeStyle) {
     return NO;  // iOS 12 及以前系统只有浅色
 }
 
-// 全部使用系统语义动态色：深浅由系统自动解析，无需手写任何 RGB 色值。
-+ (UIColor*)bg                { if (@available(iOS 13.0,*)) return [UIColor systemGroupedBackgroundColor]; return [UIColor groupTableViewBackgroundColor]; }
-+ (UIColor*)panelFill         { if (@available(iOS 13.0,*)) return [[UIColor secondarySystemGroupedBackgroundColor] colorWithAlphaComponent:0.94]; return [UIColor whiteColor]; }
-+ (UIColor*)card              { if (@available(iOS 13.0,*)) return [UIColor secondarySystemGroupedBackgroundColor]; return [UIColor whiteColor]; }
-+ (UIColor*)card2             { if (@available(iOS 13.0,*)) return [UIColor systemFillColor]; return [UIColor colorWithWhite:0.90 alpha:1.0]; }
-+ (UIColor*)row               { if (@available(iOS 13.0,*)) return [[UIColor systemFillColor] colorWithAlphaComponent:0.55]; return [UIColor colorWithWhite:0.0 alpha:0.05]; }
+// [v17] 以 iOS 原生系统语义色为基底，叠加一层极淡的蓝灰色调，避免纯黑/纯白的生硬感。
+// 仍由 colorWithDynamicProvider 交给系统按深浅模式自动解析（符合"原生 API 实现主题"）。
+
+// 混合两个 UIColor（在 RGB 空间），用于给系统色叠淡色调
+static UIColor* H5GGMix(UIColor* a, UIColor* b, CGFloat ratio)
+{
+    CGFloat ar=0,ag=0,ab=0,aa=0, br=0,bg=0,bb=0,ba=0;
+    if (![a getRed:&ar green:&ag blue:&ab alpha:&aa]) return a;
+    if (![b getRed:&br green:&bg blue:&bb alpha:&ba]) return a;
+    return [UIColor colorWithRed:ar+(br-ar)*ratio green:ag+(bg-ag)*ratio blue:ab+(bb-ab)*ratio alpha:aa];
+}
+
++ (UIColor*)bg {
+    if (@available(iOS 13.0,*)) {
+        return [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* tc){
+            UIColor* base = [[UIColor systemGroupedBackgroundColor] resolvedColorWithTraitCollection:tc];
+            BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+            // 深色：偏蓝灰 #151922；浅色：偏冷白 #F2F4F8
+            UIColor* tint = dark ? [UIColor colorWithRed:0.082 green:0.098 blue:0.133 alpha:1]
+                                 : [UIColor colorWithRed:0.949 green:0.957 blue:0.973 alpha:1];
+            return H5GGMix(base, tint, 0.55);
+        }];
+    }
+    return [UIColor groupTableViewBackgroundColor];
+}
++ (UIColor*)panelFill {
+    if (@available(iOS 13.0,*)) {
+        return [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* tc){
+            UIColor* base = [[UIColor secondarySystemGroupedBackgroundColor] resolvedColorWithTraitCollection:tc];
+            BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+            UIColor* tint = dark ? [UIColor colorWithRed:0.105 green:0.125 blue:0.165 alpha:1]
+                                 : [UIColor colorWithRed:0.988 green:0.992 blue:1.0 alpha:1];
+            return [H5GGMix(base, tint, 0.5) colorWithAlphaComponent:0.96];
+        }];
+    }
+    return [UIColor whiteColor];
+}
++ (UIColor*)card {
+    if (@available(iOS 13.0,*)) {
+        return [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* tc){
+            UIColor* base = [[UIColor secondarySystemGroupedBackgroundColor] resolvedColorWithTraitCollection:tc];
+            BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+            UIColor* tint = dark ? [UIColor colorWithRed:0.13 green:0.15 blue:0.19 alpha:1]
+                                 : [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1];
+            return H5GGMix(base, tint, 0.5);
+        }];
+    }
+    return [UIColor whiteColor];
+}
++ (UIColor*)card2 {
+    if (@available(iOS 13.0,*)) {
+        return [UIColor colorWithDynamicProvider:^UIColor*(UITraitCollection* tc){
+            UIColor* base = [[UIColor systemFillColor] resolvedColorWithTraitCollection:tc];
+            BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+            UIColor* tint = dark ? [UIColor colorWithRed:0.20 green:0.23 blue:0.29 alpha:1]
+                                 : [UIColor colorWithRed:0.91 green:0.93 blue:0.96 alpha:1];
+            return H5GGMix(base, tint, 0.55);
+        }];
+    }
+    return [UIColor colorWithWhite:0.90 alpha:1.0];
+}
++ (UIColor*)row {
+    if (@available(iOS 13.0,*)) {
+        return [[UIColor systemFillColor] colorWithAlphaComponent:0.5];
+    }
+    return [UIColor colorWithWhite:0.0 alpha:0.05];
+}
 + (UIColor*)accent            { if (@available(iOS 13.0,*)) return [UIColor systemBlueColor]; return [UIColor colorWithRed:0.00 green:0.48 blue:1.0 alpha:1.0]; }
-+ (UIColor*)accent2           { if (@available(iOS 13.0,*)) return [UIColor systemTealColor]; return [UIColor colorWithRed:0.00 green:0.60 blue:0.60 alpha:1.0]; }
++ (UIColor*)accent2           { if (@available(iOS 13.0,*)) return [UIColor systemIndigoColor]; return [UIColor colorWithRed:0.35 green:0.35 blue:0.85 alpha:1.0]; }
 + (UIColor*)danger            { if (@available(iOS 13.0,*)) return [UIColor systemRedColor]; return [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0]; }
 + (UIColor*)ok                { if (@available(iOS 13.0,*)) return [UIColor systemGreenColor]; return [UIColor colorWithRed:0.20 green:0.80 blue:0.30 alpha:1.0]; }
 + (UIColor*)warn              { if (@available(iOS 13.0,*)) return [UIColor systemOrangeColor]; return [UIColor colorWithRed:0.95 green:0.60 blue:0.10 alpha:1.0]; }
 + (UIColor*)text              { if (@available(iOS 13.0,*)) return [UIColor labelColor]; return [UIColor blackColor]; }
 + (UIColor*)text2             { if (@available(iOS 13.0,*)) return [UIColor secondaryLabelColor]; return [UIColor colorWithWhite:0.35 alpha:1.0]; }
-+ (UIColor*)separator         { if (@available(iOS 13.0,*)) return [UIColor separatorColor]; return [UIColor colorWithWhite:0.0 alpha:0.12]; }
++ (UIColor*)separator         { if (@available(iOS 13.0,*)) return [[UIColor separatorColor] colorWithAlphaComponent:0.6]; return [UIColor colorWithWhite:0.0 alpha:0.12]; }
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
     return bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
 }

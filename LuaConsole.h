@@ -27,7 +27,9 @@ NSString* H5GGLuaConsoleExec(NSString* code);
 @property (nonatomic, strong) UITextView* outputView;
 @property (nonatomic, strong) UISegmentedControl* modeSwitch;
 @property (nonatomic, strong) UIButton* runBtn;
-@property (nonatomic, strong) UIButton* clearBtn;
+@property (nonatomic, strong) UIButton* clearBtn;          // 清屏（输出）
+@property (nonatomic, strong) UIButton* clearInputBtn;     // [v17] 清空输入框代码
+@property (nonatomic, strong) UIButton* formatBtn;         // [v17] 格式化代码
 @property (nonatomic, strong) UIButton* closeBtn;
 @property (nonatomic, strong) UIButton* fullBtn;
 @property (nonatomic, strong) UILabel* titleLabel;
@@ -64,6 +66,12 @@ static UIWindow* gLuaConsoleWindow = nil;
 
         self.clearBtn = [self smallBtn:@"清屏" bg:[H5GGTheme card2]];
         [self.clearBtn addTarget:self action:@selector(clearOutput) forControlEvents:UIControlEventTouchUpInside];
+
+        // [v17] 清空输入框代码 + 格式化代码
+        self.clearInputBtn = [self smallBtn:@"清空输入" bg:[H5GGTheme card2]];
+        [self.clearInputBtn addTarget:self action:@selector(clearInput) forControlEvents:UIControlEventTouchUpInside];
+        self.formatBtn = [self smallBtn:@"格式化" bg:[H5GGTheme card2]];
+        [self.formatBtn addTarget:self action:@selector(formatCode) forControlEvents:UIControlEventTouchUpInside];
 
         self.fullBtn = [self smallBtn:@"浮窗" bg:[H5GGTheme card2]];
         [self.fullBtn addTarget:self action:@selector(toggleFull) forControlEvents:UIControlEventTouchUpInside];
@@ -151,31 +159,34 @@ static UIWindow* gLuaConsoleWindow = nil;
 {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height, pad = 8;
-    CGFloat y = 6;
+    CGFloat y = 5;
 
-    self.titleLabel.frame = CGRectMake(pad + 2, y + 3, 120, 16);
-    CGFloat bw = 46, bh = 24;
-    CGFloat bx = w - pad;
+    self.titleLabel.frame = CGRectMake(pad + 2, y + 2, 110, 15);
+    CGFloat bh = 23;
+
+    // [v17] 按钮两行排布，避免拥挤；执行/清屏/清空输入/格式化 + 浮窗/关闭
     if (!self.embedded) {
-        bx -= 26;
-        self.closeBtn.frame = CGRectMake(bx, y, 26, bh);
-        bx -= (bw + 4);
-        self.fullBtn.frame = CGRectMake(bx, y, bw, bh);
-        bx -= (bw + 4);
+        self.closeBtn.frame = CGRectMake(w - pad - 24, y, 24, bh);
+        self.fullBtn.frame = CGRectMake(w - pad - 24 - 46 - 4, y, 46, bh);
+        self.runBtn.frame = CGRectMake(w - pad - 24 - 46 - 4 - 50 - 4, y, 50, bh);
     } else {
         self.closeBtn.frame = CGRectZero;
         self.fullBtn.frame = CGRectZero;
+        self.runBtn.frame = CGRectMake(w - pad - 50, y, 50, bh);
     }
-    self.clearBtn.frame = CGRectMake(bx - bw, y, bw, bh);
-    bx -= (bw + 4);
-    self.runBtn.frame = CGRectMake(bx - bw - 4, y, bw + 4, bh);
+    // 第二行：清空输入 / 格式化 / 清屏（靠右）
+    y += bh + 3;
+    self.clearBtn.frame = CGRectMake(w - pad - 46, y, 46, bh);
+    self.formatBtn.frame = CGRectMake(w - pad - 46 - 4 - 46, y, 46, bh);
+    self.clearInputBtn.frame = CGRectMake(w - pad - 46 - 4 - 46 - 4 - 60, y, 60, bh);
     y += bh + 4;
 
-    self.modeSwitch.frame = CGRectMake(pad, y, MIN(220, w - 2*pad), 24);
-    y += 28;
+    self.modeSwitch.frame = CGRectMake(pad, y, MIN(220, w - 2*pad), 22);
+    y += 26;
 
+    // [v17] 代码框加高：占可用高度的 48%（原来 36%），代码多也看得全
     CGFloat rest = MAX(80, h - y - pad);
-    CGFloat codeH = MAX(54, rest * 0.36);
+    CGFloat codeH = MAX(90, rest * 0.48);
     self.codeView.frame = CGRectMake(pad, y, w - 2*pad, codeH);
     y += codeH + 5;
     self.outputView.frame = CGRectMake(pad, y, w - 2*pad, MAX(40, h - y - pad));
@@ -249,6 +260,45 @@ static UIWindow* gLuaConsoleWindow = nil;
 }
 
 - (void)clearOutput { self.outputView.text = @""; }
+
+// [v17] 清空输入框代码（保留模式与历史）
+- (void)clearInput {
+    self.codeView.text = @"";
+    [self appendLine:@"已清空输入代码" isError:NO];
+}
+
+// [v17] 格式化 Lua 代码：补全 end、规范缩进、统一事件模板换行
+- (void)formatCode {
+    NSString* src = self.codeView.text ?: @"";
+    if (!src.length) { [self appendLine:@"代码为空，无需格式化" isError:YES]; return; }
+    NSArray* lines = [src componentsSeparatedByString:@"\n"];
+    NSMutableArray* out = [NSMutableArray array];
+    NSInteger indent = 0;
+    NSCharacterSet* ws = [NSCharacterSet whitespaceCharacterSet];
+    for (NSString* raw in lines) {
+        NSString* line = [raw stringByTrimmingCharactersInSet:ws];
+        if (!line.length) { [out addObject:@""]; continue; }
+        NSString* low = [line lowercaseString];
+        // 块结束关键字降低缩进
+        if ([low hasPrefix:@"end"] || [low hasPrefix:@"else"] || [low hasPrefix:@"elseif"] || [low hasPrefix:@"until"]) {
+            indent = MAX(0, indent - 1);
+        }
+        NSMutableString* ind = [NSMutableString string];
+        for (NSInteger i = 0; i < indent; i++) [ind appendString:@"    "];
+        [ind appendString:line];
+        [out addObject:ind];
+        // 块开始关键字提高缩进（简单启发式，足以应付事件脚本）
+        BOOL opens = [low hasPrefix:@"function "] || [low hasPrefix:@"if "] || [low hasPrefix:@"for "]
+                  || [low hasPrefix:@"while "] || [low hasPrefix:@"do"] || [low hasSuffix:@" then"]
+                  || [low hasSuffix:@" do"];
+        if (opens && ![low hasPrefix:@"end"]) indent++;
+    }
+    self.codeView.text = [out componentsJoinedByString:@"\n"];
+    [self appendLine:@"已格式化代码" isError:NO];
+}
+
+// [v17] 单参日志入口（供事件选择器跨类回调使用）
+- (void)logLine:(NSString*)line { [self appendLine:line isError:NO]; }
 
 - (void)closeConsole
 {

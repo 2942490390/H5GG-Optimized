@@ -1203,25 +1203,49 @@ static id H5GGRunnerShared(void)
     return [c performSelector:@selector(shared)];
 }
 
+// [v17] WKWebView 运行器优先（跨进程渲染，不会在 WebThread 改 UI → 根治点不动/崩溃）
+static id H5GGWKRunnerShared(void)
+{
+    Class c = NSClassFromString(@"H5GGWKRunner");
+    if (!c) return nil;
+    if (![c respondsToSelector:@selector(shared)]) return nil;
+    return [c performSelector:@selector(shared)];
+}
 -(void)openHTML:(NSString*)html title:(NSString*)title {
+    id wk = H5GGWKRunnerShared();
+    if (wk && [wk respondsToSelector:@selector(runHTML:title:)]) {
+        [wk performSelector:@selector(runHTML:title:) withObject:(html ?: @"") withObject:(title ?: @"HTML")];
+        return;
+    }
     id r = H5GGRunnerShared();
     if (r && [r respondsToSelector:@selector(runHTML:title:)])
         [r performSelector:@selector(runHTML:title:) withObject:(html ?: @"") withObject:(title ?: @"HTML")];
 }
 -(void)openURL:(NSString*)url title:(NSString*)title {
+    id wk = H5GGWKRunnerShared();
+    if (wk && [wk respondsToSelector:@selector(runURL:title:)]) {
+        [wk performSelector:@selector(runURL:title:) withObject:(url ?: @"") withObject:(title ?: url ?: @"")];
+        return;
+    }
     id r = H5GGRunnerShared();
     if (r && [r respondsToSelector:@selector(runURL:title:)])
         [r performSelector:@selector(runURL:title:) withObject:(url ?: @"") withObject:(title ?: url ?: @"")];
 }
 -(void)openJS:(NSString*)code title:(NSString*)title {
+    id wk = H5GGWKRunnerShared();
+    if (wk && [wk respondsToSelector:@selector(runJavaScript:title:)]) {
+        [wk performSelector:@selector(runJavaScript:title:) withObject:(code ?: @"") withObject:(title ?: @"JS")];
+        return;
+    }
     id r = H5GGRunnerShared();
     if (r && [r respondsToSelector:@selector(runJavaScript:title:)])
         [r performSelector:@selector(runJavaScript:title:) withObject:(code ?: @"") withObject:(title ?: @"JS")];
 }
 -(void)closeRunner {
+    id wk = H5GGWKRunnerShared();
+    if (wk && [wk respondsToSelector:@selector(close)]) [wk performSelector:@selector(close)];
     id r = H5GGRunnerShared();
-    if (r && [r respondsToSelector:@selector(close)])
-        [r performSelector:@selector(close)];
+    if (r && [r respondsToSelector:@selector(close)]) [r performSelector:@selector(close)];
 }
 
 -(int)luaBridgeSymtab
