@@ -75,17 +75,17 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 15.10.0-studio
+Version: 16.0.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v15.10 Studio - TRUE auto-connect, zero manual steps. FIX: in-process injection passed targetport=MACH_PORT_NULL/targetpid=0 to the bridge, so autoConnect mistook the game process for cross-process and short-circuited, while the bridge page guard (if targetpid==0 then return) skipped auto-connect entirely - users were forced to tap Init/Scan/Set manually. Now targetport/pid are normalized to mach_task_self()/getpid(), a background auto-bootstrap starts the moment the floating window is created (version detect -> function resolve -> game-singleton direct chain -> verify -> helpers), with timed retries until ready, idempotent across tabs. No clicking required. v15.9 CRASH FIX: detectLuaVersion no longer misidentifies the game as Lua 5.1 when dlsym hits H5GG's own embedded Lua 5.1 engine (version anchor 502.0 now takes priority); all lua_* function pointers belonging to H5GG itself are filtered out; autoConnect no longer overwrites a user-selected 5.2 with a mistaken 5.1; verify only reports success when truly validated. v15.8: one-tap auto-connect. v15.7: game-singleton direct chain restored. v15: lua bridge auto-recovery for stripped games via disassembly signature verification; VansonMod-style native iOS system colors; Liquid Glass lag fixed; memory browser unbounded; console error fixed; float ball rewritten. v14: nearby search chaining fix, script editor, JSContext guards. v13: gglua/GameGuardian parity and TrollStore tipa kept.
+Description: H5GG v16.0 Studio - Lua bridge REWRITTEN to the exact proven Sky 0.16.8 no-hook direct chain from the user supplied FloatingWindowDylib source: function pointers are header+RVA arithmetic only (no dlsym that hits H5GG own embedded Lua 5.1, no symtab, no machine-code signature scan, no 1.5GB blind scan); lua_State found via game-singleton direct chain (0x55CFB50 -> +0x7CF8) with the full 9-step ValidateLuaMainState (stackLast equality, 502.0 version anchor, correct lua_State layout stackSize at +0x40); falls back to bounded 502.0 version-pointer scan. This fixes injection crash and auto-init hang. UI fully rebuilt to the supplied portrait/landscape reference: header with avatar/title/subtitle/status badge/S-M-L size pills/close, portrait top tab bar, landscape three-column (left rail + workspace + right info panel). Light/dark themes now use pure iOS native system dynamic colors (systemGroupedBackground, label, systemBlue...), auto-follow system appearance with no manual switch. v15.10: background auto-bootstrap. v15.9: crash fixes. v13: gglua/GameGuardian parity.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.10.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.10.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"

@@ -30,21 +30,27 @@
 #pragma GCC diagnostic ignored "-Wobjc-protocol-method-implementation"
 
 // ===========================================================================
-// 1. 主题
+// 1. 主题 —— [v16.0] 纯 iOS 原生系统深浅色
+//
+// 用户要求：浅色/深色全部换成 iOS 原生系统主题，调用系统原生 API 实现。
+// 做法：所有颜色一律返回 UIKit 的「系统语义动态色」（systemGroupedBackground /
+// secondarySystemLabel / systemBlue / label …）。这些 color 由系统在深浅模式间
+// 自动解析，traitCollection 变化时 UIKit 自动触发重绘——没有手动三态切换、
+// 没有手写 RGB fallback、不需要重建界面。
+// 保留 style/setStyle/loadSavedStyle/isDark 接口只为兼容旧调用点，语义统一为
+// 「跟随系统」，不再有独立的 Dark/Light 值。
 // ===========================================================================
 typedef NS_ENUM(NSInteger, H5GGThemeStyle) {
-    H5GGThemeStyleDark = 0,
-    H5GGThemeStyleLight = 1,
-    H5GGThemeStyleSystem = 2,
+    H5GGThemeStyleDark = 0,     // deprecated：等同跟随系统
+    H5GGThemeStyleLight = 1,    // deprecated：等同跟随系统
+    H5GGThemeStyleSystem = 2,   // 唯一有效语义
 };
-
-static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 
 @interface H5GGTheme : NSObject
 + (H5GGThemeStyle)style;
-+ (void)setStyle:(H5GGThemeStyle)style;
-+ (void)loadSavedStyle;   // [v15.2] 从 NSUserDefaults 恢复主题
-+ (BOOL)isDark;
++ (void)setStyle:(H5GGThemeStyle)style;   // no-op：系统原生主题，保留兼容
++ (void)loadSavedStyle;                    // no-op
++ (BOOL)isDark;                            // 读取系统当前深浅模式
 + (UIColor*)bg;
 + (UIColor*)panelFill;
 + (UIColor*)card;
@@ -63,94 +69,43 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 @end
 
 @implementation H5GGTheme
-+ (H5GGThemeStyle)style { return gH5GGThemeStyle; }
++ (H5GGThemeStyle)style { return H5GGThemeStyleSystem; }
 + (void)setStyle:(H5GGThemeStyle)style {
-    if (style < H5GGThemeStyleDark || style > H5GGThemeStyleSystem) style = H5GGThemeStyleDark;
-    gH5GGThemeStyle = style;
-    // [v15.2] 持久化主题选择：重启 dylib 后保持用户上次的设置
-    [[NSUserDefaults standardUserDefaults] setInteger:style forKey:@"H5GGThemeStyle"];
+    // 原生系统主题：忽略手动设置。保留空实现以兼容设置页旧调用。
+    (void)style;
 }
++ (void)loadSavedStyle { /* 无需恢复：主题永远跟随系统 */ }
 + (BOOL)isDark {
-    if (gH5GGThemeStyle == H5GGThemeStyleSystem) {
-        if (@available(iOS 13.0, *)) {
-            // [v15.2] currentTraitCollection 在自定义 window / 异步 block 下可能是
-            // 默认值（Light），导致"系统"识别错误。用主屏幕的 trait 反映真实系统外观。
-            return [UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    if (@available(iOS 13.0, *)) {
+        // 用主 window 的 trait 反映真实系统外观；自定义 window 缺省时回退到主屏幕。
+        UIUserInterfaceStyle (^styleOf)(UITraitCollection*) = ^UIUserInterfaceStyle(UITraitCollection* tc){
+            return tc.userInterfaceStyle;
+        };
+        UITraitCollection* tc = nil;
+        for (UIWindow* w in UIApplication.sharedApplication.windows) {
+            if (w.isKeyWindow && w.traitCollection) { tc = w.traitCollection; break; }
         }
-        return YES;
+        if (!tc) tc = UIApplication.sharedApplication.keyWindow.traitCollection;
+        if (!tc) tc = UIScreen.mainScreen.traitCollection;
+        return styleOf(tc) == UIUserInterfaceStyleDark;
     }
-    return gH5GGThemeStyle == H5GGThemeStyleDark;
+    return NO;  // iOS 12 及以前系统只有浅色
 }
-// [v15.2] 启动时从持久化读取主题（在 Tweak 初始化时调用）
-+ (void)loadSavedStyle {
-    NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"H5GGThemeStyle"];
-    // integerForKey 未设置时返回 0（Dark），与新安装默认一致，无需额外标记
-    if (v >= H5GGThemeStyleDark && v <= H5GGThemeStyleSystem) gH5GGThemeStyle = (H5GGThemeStyle)v;
-}
-// [v15] 配色重构：对齐 VansonMod 的 iOS 原生系统色体系（systemBlue/systemOrange/
-// systemGreen/systemRed + 动态 label / systemGroupedBackground）。全部使用系统动态色，
-// 深浅色由系统自动解析，不再手写紫蓝玻璃色值。优势：
-//   ① 与 iOS 原生 App / VansonMod 观感一致；② 系统保证对比度；
-//   ③ 无自定义渐变/极光叠加 → 显著减轻离屏渲染与卡顿。
-// 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供（v15 已简化为静态底色）。
-+ (UIColor*)bg {
-   if (@available(iOS 13.0, *)) return [UIColor systemGroupedBackgroundColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.08 alpha:1.0] : [UIColor colorWithWhite:0.95 alpha:1.0];
-}
-// 玻璃的"实体填充层"：铺在模糊之上、文字之下，保证文字对比度稳定。
-+ (UIColor*)panelFill {
-   if (@available(iOS 13.0, *)) {
-       UIColor* base = [UIColor secondarySystemGroupedBackgroundColor];
-       return [base colorWithAlphaComponent:0.94];
-   }
-   return [self isDark] ? [UIColor colorWithWhite:0.11 alpha:0.94] : [UIColor colorWithWhite:0.99 alpha:0.94];
-}
-+ (UIColor*)card {
-   if (@available(iOS 13.0, *)) return [UIColor secondarySystemGroupedBackgroundColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.13 alpha:0.96] : [UIColor whiteColor];
-}
-+ (UIColor*)card2 {
-   if (@available(iOS 13.0, *)) return [UIColor systemFillColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.20 alpha:1.0] : [UIColor colorWithWhite:0.90 alpha:1.0];
-}
-+ (UIColor*)row {
-   if (@available(iOS 13.0, *)) return [[UIColor systemFillColor] colorWithAlphaComponent:0.55];
-   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055] : [UIColor colorWithWhite:0.0 alpha:0.042];
-}
-// 强调色：系统蓝（VansonMod 主色）
-+ (UIColor*)accent {
-   if (@available(iOS 13.0, *)) return [UIColor systemBlueColor];
-   return [UIColor colorWithRed:0.00 green:0.48 blue:1.0 alpha:1.0];
-}
-// 数值高亮：系统橙（VansonMod 里数值/地址用橙色）
-+ (UIColor*)accent2 {
-   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
-   return [UIColor colorWithRed:1.0 green:0.58 blue:0.0 alpha:1.0];
-}
-+ (UIColor*)danger  {
-   if (@available(iOS 13.0, *)) return [UIColor systemRedColor];
-   return [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0];
-}
-+ (UIColor*)ok      {
-   if (@available(iOS 13.0, *)) return [UIColor systemGreenColor];
-   return [UIColor colorWithRed:0.20 green:0.80 blue:0.30 alpha:1.0];
-}
-+ (UIColor*)warn    {
-   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
-   return [UIColor colorWithRed:0.95 green:0.60 blue:0.10 alpha:1.0];
-}
-+ (UIColor*)text    {
-   if (@available(iOS 13.0, *)) return [UIColor labelColor];
-   return [self isDark] ? [UIColor whiteColor] : [UIColor colorWithWhite:0.05 alpha:1.0];
-}
-+ (UIColor*)text2   {
-   if (@available(iOS 13.0, *)) return [UIColor secondaryLabelColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.75 alpha:1.0] : [UIColor colorWithWhite:0.35 alpha:1.0];
-}
-+ (UIColor*)separator {
-   if (@available(iOS 13.0, *)) return [UIColor separatorColor];
-   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.12];
-}
+
+// 全部使用系统语义动态色：深浅由系统自动解析，无需手写任何 RGB 色值。
++ (UIColor*)bg                { if (@available(iOS 13.0,*)) return [UIColor systemGroupedBackgroundColor]; return [UIColor groupTableViewBackgroundColor]; }
++ (UIColor*)panelFill         { if (@available(iOS 13.0,*)) return [[UIColor secondarySystemGroupedBackgroundColor] colorWithAlphaComponent:0.94]; return [UIColor whiteColor]; }
++ (UIColor*)card              { if (@available(iOS 13.0,*)) return [UIColor secondarySystemGroupedBackgroundColor]; return [UIColor whiteColor]; }
++ (UIColor*)card2             { if (@available(iOS 13.0,*)) return [UIColor systemFillColor]; return [UIColor colorWithWhite:0.90 alpha:1.0]; }
++ (UIColor*)row               { if (@available(iOS 13.0,*)) return [[UIColor systemFillColor] colorWithAlphaComponent:0.55]; return [UIColor colorWithWhite:0.0 alpha:0.05]; }
++ (UIColor*)accent            { if (@available(iOS 13.0,*)) return [UIColor systemBlueColor]; return [UIColor colorWithRed:0.00 green:0.48 blue:1.0 alpha:1.0]; }
++ (UIColor*)accent2           { if (@available(iOS 13.0,*)) return [UIColor systemTealColor]; return [UIColor colorWithRed:0.00 green:0.60 blue:0.60 alpha:1.0]; }
++ (UIColor*)danger            { if (@available(iOS 13.0,*)) return [UIColor systemRedColor]; return [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0]; }
++ (UIColor*)ok                { if (@available(iOS 13.0,*)) return [UIColor systemGreenColor]; return [UIColor colorWithRed:0.20 green:0.80 blue:0.30 alpha:1.0]; }
++ (UIColor*)warn              { if (@available(iOS 13.0,*)) return [UIColor systemOrangeColor]; return [UIColor colorWithRed:0.95 green:0.60 blue:0.10 alpha:1.0]; }
++ (UIColor*)text              { if (@available(iOS 13.0,*)) return [UIColor labelColor]; return [UIColor blackColor]; }
++ (UIColor*)text2             { if (@available(iOS 13.0,*)) return [UIColor secondaryLabelColor]; return [UIColor colorWithWhite:0.35 alpha:1.0]; }
++ (UIColor*)separator         { if (@available(iOS 13.0,*)) return [UIColor separatorColor]; return [UIColor colorWithWhite:0.0 alpha:0.12]; }
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
     return bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
 }
@@ -198,12 +153,10 @@ static UIVisualEffect* H5GGMakeGlassEffect(BOOL interactive)
         } @catch (NSException* e) { }
     }
     if (!result) {
-        // 旧系统：systemThinMaterial 比 ultraThin 更稳、离屏开销更小，
-        // 且配 v15 系统色实底后观感足够。浅色用 Light、深色用 Dark。
+        // [v16.0] 用「不分深浅」的 systemThinMaterial：iOS 原生自动跟随系统深浅模式，
+        // 无需再按 dark 造两份材质、也无需主题切换时重建界面。
         if (@available(iOS 13.0, *)) {
-            result = [UIBlurEffect effectWithStyle:dark
-                      ? UIBlurEffectStyleSystemThinMaterialDark
-                      : UIBlurEffectStyleSystemThinMaterialLight];
+            result = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
         } else {
             result = [UIBlurEffect effectWithStyle:dark ? UIBlurEffectStyleDark : UIBlurEffectStyleLight];
         }

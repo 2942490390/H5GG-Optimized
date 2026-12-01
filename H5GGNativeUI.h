@@ -1353,12 +1353,13 @@ static dispatch_queue_t H5GGSearchQueue(void)
     UILabel* followLab = H5GGLbl(@"跟随横竖屏", 10.5, NO, [H5GGTheme text]);
     followLab.tag = 14; [self.scroll addSubview:followLab];
 
-    self.themeSel = [[UISegmentedControl alloc] initWithItems:@[@"深色", @"浅色", @"系统"]];
-    self.themeSel.selectedSegmentIndex = [H5GGTheme style];
+    // [v16.0] 深浅色改用 iOS 原生系统主题：不再手动选深色/浅色，完全跟随系统。
+    self.themeSel = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统（iOS 原生深浅色）"]];
+    self.themeSel.selectedSegmentIndex = 0;
+    self.themeSel.enabled = NO;                 // 只读说明，不再可切换
     self.themeSel.tintColor = [H5GGTheme accent];
     self.themeSel.tag = 15;
     if (@available(iOS 13.0, *)) self.themeSel.selectedSegmentTintColor = [H5GGTheme accent];
-    [self.themeSel addTarget:self action:@selector(themeChanged) forControlEvents:UIControlEventValueChanged];
     [self.scroll addSubview:self.themeSel];
 
     self.favLabel = H5GGLbl(@"", 9.5, NO, [H5GGTheme text2]);
@@ -1422,12 +1423,8 @@ static dispatch_queue_t H5GGSearchQueue(void)
 }
 
 - (void)themeChanged {
-    [H5GGTheme setStyle:(H5GGThemeStyle)self.themeSel.selectedSegmentIndex];
-    // 主题色是写死在控件上的，必须重建界面才能整体换肤
-    if (self.owner && [self.owner respondsToSelector:@selector(reloadForTheme)])
-        [self.owner performSelector:@selector(reloadForTheme)];
-    else if (self.owner && [self.owner respondsToSelector:@selector(refreshAll)])
-        [self.owner performSelector:@selector(refreshAll)];
+    // [v16.0] no-op：深浅色已交给 iOS 原生系统动态色，系统变化由 UIKit 自动重绘，
+    // 不再需要手动 setStyle 或重建界面。
 }
 - (void)scaleChanged {
     self.scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)self.scaleSlider.value];
@@ -1508,7 +1505,8 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // 只刷 tint 不可能让几十个已有 label 变色。重建是最省事也最可靠的做法。
 static void H5GGReinstallNativeUI(NSInteger tab);
 
-@interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>@property (nonatomic, strong) H5GGGlassTabBar* tabBar;
+@interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>
+@property (nonatomic, strong) H5GGGlassTabBar* tabBar;
 @property (nonatomic, strong) UIView* header;
 @property (nonatomic, strong) H5GGGlassView* headerGlass;
 @property (nonatomic, strong) H5GGAuroraView* aurora;
@@ -1518,6 +1516,10 @@ static void H5GGReinstallNativeUI(NSInteger tab);
 @property (nonatomic, strong) UIView* panel;
 @property (nonatomic, strong) H5GGPointerPanel* pointerPanel;
 @property (nonatomic, strong) UILabel* headTitle;
+@property (nonatomic, strong) UILabel* headSubtitle;      // [v16] 副标题：版本/通道
+@property (nonatomic, strong) UILabel* statusBadge;       // [v16] 右上角状态胶囊（跟随 Lua 桥接状态）
+@property (nonatomic, strong) UIView* workPanel;          // [v16] 横屏右侧工作区面板
+@property (nonatomic, strong) UILabel* workInfo;          // [v16] 工作区状态文本
 - (void)switchToTab:(NSNumber*)idx;
 - (void)refreshAll;
 @end
@@ -1557,30 +1559,71 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     self.aurora.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [panel addSubview:self.aurora];
 
-    // 顶栏（玻璃）
+    // [v16] 顶栏（原生系统色，照 VansonCLI 参考图：头像 + 标题 + 副标题 + 状态徽章 + S/M/L + 关闭）
     UIView* header = [[UIView alloc] init];
     header.backgroundColor = [UIColor clearColor];
     [panel addSubview:header];
     self.header = header;
 
     self.headerGlass = [[H5GGGlassView alloc] initWithFrame:header.bounds];
-    self.headerGlass.cornerRadius = 9;
+    self.headerGlass.cornerRadius = 11;
     self.headerGlass.showShadow = NO;
     [header addSubview:self.headerGlass];
+    UIView* hv = self.headerGlass.effectView.contentView;
 
-    self.headTitle = H5GGLbl(@"H5GG Workbench", 11.5, YES, [H5GGTheme text]);
-    self.headTitle.tag = 1;
-    [self.headerGlass.effectView.contentView addSubview:self.headTitle];
-
-    NSArray* ctlSpecs = @[@"─", @"▢", @"✕"];
-    for (int i = 0; i < 3; i++) {
-        UIButton* b = H5GGBtn(ctlSpecs[i], [UIColor colorWithWhite:1.0 alpha:0.10], 20);
-        [b setTitleColor:[H5GGTheme text] forState:UIControlStateNormal];
-        b.titleLabel.font = [H5GGTheme font:12 bold:YES];
-        b.tag = 300 + i;
-        [b addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
-        [self.headerGlass.effectView.contentView addSubview:b];
+    // 头像（系统离子图标，tintColor 用系统强调色，自动深浅适配）
+    UIImageView* avatar = [[UIImageView alloc] init];
+    avatar.tag = 30;
+    avatar.contentMode = UIViewContentModeScaleAspectFit;
+    if (@available(iOS 13.0, *)) {
+        avatar.image = [[UIImage systemImageNamed:@"sparkles"] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     }
+    avatar.tintColor = [H5GGTheme accent];
+    avatar.backgroundColor = [[H5GGTheme accent] colorWithAlphaComponent:0.14];
+    avatar.layer.cornerRadius = 7;
+    avatar.layer.masksToBounds = YES;
+    [hv addSubview:avatar];
+
+    // 主标题 + 副标题
+    self.headTitle = H5GGLbl(@"H5GG Workbench", 12.5, YES, [H5GGTheme text]);
+    self.headTitle.tag = 1;
+    [hv addSubview:self.headTitle];
+
+    NSString* sub = [NSString stringWithFormat:@"GoBa 定制版 · v%@ · Sky 0.16.8 直链",
+                     @H5GG_VERSION_STR];
+    self.headSubtitle = H5GGLbl(sub, 9, NO, [H5GGTheme text2]);
+    self.headSubtitle.tag = 2;
+    [hv addSubview:self.headSubtitle];
+
+    // 状态徽章（连接中/就绪/失败，由 refresh 更新）
+    self.statusBadge = H5GGLbl(@"连接中", 9.5, YES, [H5GGTheme ok]);
+    self.statusBadge.tag = 3;
+    self.statusBadge.textAlignment = NSTextAlignmentCenter;
+    self.statusBadge.backgroundColor = [[H5GGTheme ok] colorWithAlphaComponent:0.16];
+    self.statusBadge.layer.cornerRadius = 8;
+    self.statusBadge.layer.masksToBounds = YES;
+    [hv addSubview:self.statusBadge];
+
+    // 尺寸胶囊 S / M / L（窗口缩放：40% / 70% / 100%）
+    NSArray* sizeSpecs = @[@"S", @"M", @"L"];
+    for (int i = 0; i < 3; i++) {
+        UIButton* b = H5GGBtn(sizeSpecs[i], [UIColor clearColor], 20);
+        [b setTitleColor:[H5GGTheme text2] forState:UIControlStateNormal];
+        b.titleLabel.font = [H5GGTheme font:10 bold:YES];
+        b.layer.cornerRadius = 10;
+        b.layer.borderWidth = 0.8;
+        b.layer.borderColor = [[H5GGTheme separator] CGColor];
+        b.tag = 310 + i;   // 310=S 311=M 312=L
+        [b addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
+        [hv addSubview:b];
+    }
+    // 关闭按钮 X
+    UIButton* close = H5GGBtn(@"✕", [UIColor clearColor], 20);
+    [close setTitleColor:[H5GGTheme danger] forState:UIControlStateNormal];
+    close.titleLabel.font = [H5GGTheme font:13 bold:YES];
+    close.tag = 302;
+    [close addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
+    [hv addSubview:close];
 
     UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panPanel:)];
     pan.maximumNumberOfTouches = 1;
@@ -1600,6 +1643,30 @@ static void H5GGReinstallNativeUI(NSInteger tab);
         [self addChildViewController:p];
         [panel addSubview:p.view];
         [p didMoveToParentViewController:self];
+    }
+
+    // [v16] 右侧工作区面板（仅横屏显示；照参考图右侧「工作区」：状态 + 模型 + 诊断/清空）
+    UIView* work = [[UIView alloc] init];
+    work.backgroundColor = [H5GGTheme card];
+    work.layer.cornerRadius = 12;
+    work.layer.masksToBounds = YES;
+    work.layer.borderWidth = 0.6;
+    work.layer.borderColor = [[H5GGTheme accent] colorWithAlphaComponent:0.30].CGColor;
+    [panel addSubview:work];
+    self.workPanel = work;
+
+    UILabel* wh = H5GGLbl(@"工作区", 10.5, YES, [H5GGTheme accent2]);
+    wh.tag = 40; [work addSubview:wh];
+    self.workInfo = H5GGMonoLbl(@"", 9.5, NO, [H5GGTheme text]);
+    self.workInfo.tag = 41;
+    self.workInfo.numberOfLines = 0;
+    [work addSubview:self.workInfo];
+    for (int i = 0; i < 2; i++) {
+        UIButton* b = H5GGBtn(i == 0 ? @"诊断" : @"清空",
+                              i == 0 ? [H5GGTheme card2] : [H5GGTheme danger], 24);
+        b.tag = 320 + i;
+        [b addTarget:self action:@selector(workAction:) forControlEvents:UIControlEventTouchUpInside];
+        [work addSubview:b];
     }
 
     // 玻璃 TabBar
@@ -1625,10 +1692,26 @@ static void H5GGReinstallNativeUI(NSInteger tab);
 }
 
 - (void)headerAction:(UIButton*)b {
-    switch (b.tag - 300) {
-        case 0: showFloatWindow(NO); break;
-        case 1: [H5GGWindowManager applyLayoutWithScale:gWindowLayout.scalePercent fullscreen:!gWindowLayout.fullscreen]; break;
-        case 2: showFloatWindow(NO); break;
+    NSInteger tag = b.tag;
+    if (tag == 302) {                    // 关闭
+        showFloatWindow(NO);
+    } else if (tag == 310) {             // S
+        [H5GGWindowManager applyLayoutWithScale:40 fullscreen:NO];
+    } else if (tag == 311) {             // M
+        [H5GGWindowManager applyLayoutWithScale:70 fullscreen:NO];
+    } else if (tag == 312) {             // L
+        [H5GGWindowManager applyLayoutWithScale:100 fullscreen:NO];
+    }
+}
+
+// [v16] 工作区按钮：诊断 / 清空
+- (void)workAction:(UIButton*)b {
+    if (b.tag == 320) {                  // 诊断 → 跳到桥接页
+        [self showTab:4];
+    } else if (b.tag == 321) {           // 清空日志
+        H5GGConsoleVC* cv = (H5GGConsoleVC*)self.pages[5];
+        if ([cv.console respondsToSelector:@selector(clear)]) [cv.console performSelector:@selector(clear)];
+        [H5GGNativeToast show:@"已清空控制台"];
     }
 }
 
@@ -1668,7 +1751,29 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     if (self.panel) self.panel.backgroundColor = [H5GGTheme bg];
     self.aurora.backgroundColor = [H5GGTheme bg];
     self.headTitle.textColor = [H5GGTheme text];
+    self.headSubtitle.textColor = [H5GGTheme text2];
     [self.tabBar updateStyles];
+
+    // [v16] 状态徽章 + 工作区：显示真实 Lua 桥接状态（系统色自动深浅适配）
+    NSDictionary* st = (h5gg && [h5gg respondsToSelector:@selector(luaBridgeStatus)])
+                       ? [h5gg luaBridgeStatus] : nil;
+    NSString* stage = st[@"autoStage"] ?: @"idle";
+    BOOL ready = [stage isEqualToString:@"ready"];
+    NSString* badgeText = ready ? @"已连接" : ([stage isEqualToString:@"idle"] ? @"待连接" : @"连接中");
+    UIColor* badgeColor = ready ? [H5GGTheme ok]
+                          : ([stage isEqualToString:@"idle"] ? [H5GGTheme text2] : [H5GGTheme warn]);
+    self.statusBadge.text = badgeText;
+    self.statusBadge.textColor = badgeColor;
+    self.statusBadge.backgroundColor = [badgeColor colorWithAlphaComponent:0.16];
+
+    NSString* state = st[@"state"] ?: @"0x0";
+    NSString* ver = st[@"luaVersion"] ?: @"-";
+    NSString* caps = st[@"capabilities"] ?: @"-";
+    NSString* src = st[@"symbolSource"] ?: @"-";
+    self.workInfo.text = [NSString stringWithFormat:
+        @"Lua 版本  %@\n函数解析  %@\n能力  %@\nState  %@\n来源  %@\n阶段  %@",
+        ver, st[@"coreResolved"] ?: @"-", caps, state, src, stage];
+
     [self.view setNeedsLayout];
 }
 
@@ -1720,30 +1825,59 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     BOOL land = pw > ph;
     self.tabBar.vertical = land;
 
-    CGFloat headerH = 28;
+    // [v16] header：头像 + 标题/副标题 + 状态徽章 + S/M/L + 关闭
+    CGFloat headerH = 40;
     self.header.frame = CGRectMake(6, 4, pw - 12, headerH);
     self.headerGlass.frame = self.header.bounds;
-    self.headTitle.frame = CGRectMake(9, 0, pw - 120, headerH);
-    for (int i = 0; i < 3; i++) {
-        UIView* b = [self.headerGlass.effectView.contentView viewWithTag:300 + i];
-        b.frame = CGRectMake(self.header.bounds.size.width - 26 - (2 - i) * 26, (headerH - 20)/2, 24, 20);
+    UIView* hv = self.headerGlass.effectView.contentView;
+    CGFloat hw = self.header.bounds.size.width;
+    UIView* avatar = [hv viewWithTag:30];
+    avatar.frame = CGRectMake(7, (headerH - 26)/2, 26, 26);
+    self.headTitle.frame = CGRectMake(39, 4, hw - 150, 17);
+    self.headSubtitle.frame = CGRectMake(39, 21, hw - 150, 13);
+    self.statusBadge.frame = CGRectMake(hw - 118, 6, 44, 16);
+    // 尺寸胶囊 + 关闭，右对齐，每个宽 24
+    NSInteger sizeTags[4] = {310, 311, 312, 302};
+    for (int i = 0; i < 4; i++) {
+        UIView* b = [hv viewWithTag:sizeTags[i]];
+        b.frame = CGRectMake(hw - 68 + i * 17, (headerH - 20)/2, 16, 20);
     }
 
     CGFloat top = headerH + 8;
+
     if (land) {
-        CGFloat railW = 52;
+        // [v16] 横屏三栏：左侧竖排 tab rail + 中间工作区 + 右侧工作区面板
+        CGFloat railW = 54;
+        CGFloat workW = (pw > 560) ? MIN(180, pw * 0.28) : 0;   // 窄屏不显示右栏
+        self.workPanel.hidden = (workW == 0);
         self.tabBar.frame = CGRectMake(4, top, railW, ph - top - 6);
+        CGFloat midX = railW + 6;
+        CGFloat midW = pw - midX - (workW > 0 ? workW + 6 : 4);
         for (H5GGPageVC* p in self.pages) {
-            p.view.frame = CGRectMake(railW + 4, top, pw - railW - 8, ph - top - 4);
+            p.view.frame = CGRectMake(midX, top, midW, ph - top - 4);
+            p.view.hidden = (p.view.hidden);   // 保持 showTab 的显隐
             p.scroll.contentInset = UIEdgeInsetsMake(2, 0, 6, 0);
         }
+        if (workW > 0) {
+            self.workPanel.frame = CGRectMake(pw - workW - 4, top, workW, ph - top - 6);
+            UILabel* wh = [self.workPanel viewWithTag:40];
+            wh.frame = CGRectMake(9, 8, workW - 18, 16);
+            self.workInfo.frame = CGRectMake(9, 28, workW - 18, self.workPanel.bounds.size.height - 80);
+            for (int i = 0; i < 2; i++) {
+                UIView* b = [self.workPanel viewWithTag:320 + i];
+                b.frame = CGRectMake(9 + i * ((workW - 22)/2 + 4), self.workPanel.bounds.size.height - 34,
+                                     (workW - 22)/2, 24);
+            }
+        }
     } else {
-        CGFloat tabH = 46;
-        self.tabBar.frame = CGRectMake(7, ph - tabH - 5, pw - 14, tabH);
+        // [v16] 竖屏：tab 顶部横排（header 下方），内容区在 tab 之下——照参考图
+        self.workPanel.hidden = YES;
+        CGFloat tabH = 42;
+        self.tabBar.frame = CGRectMake(6, top, pw - 12, tabH);
+        CGFloat contentTop = top + tabH + 4;
         for (H5GGPageVC* p in self.pages) {
-            p.view.frame = CGRectMake(0, top, pw, ph - top);
-            // 内容穿过 Tab 之下，玻璃才有东西可折射
-            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, tabH + 10, 0);
+            p.view.frame = CGRectMake(0, contentTop, pw, ph - contentTop);
+            p.scroll.contentInset = UIEdgeInsetsMake(2, 0, 8, 0);
         }
     }
 
