@@ -11,14 +11,6 @@
 // 新版原生 UI 面板是否已安装：安装后不再隐藏 rootVC.view（其内容即为我们自己的 UI）
 extern UIView* gNativePanel;
 
-// [0.0.1 触摸穿透] WebView 运行状态与穿透开关（定义在 Tweak.mm）。
-//   gH5GGWKActive      : WKWebView 网页是否正在悬浮面板中显示
-//   gH5GGWKPassthrough : YES=网页区触摸穿透到宿主游戏（悬浮球仍可点）；NO=网页可交互
-//   H5GGToggleWKPassthrough : 单击悬浮球（网页模式下）切换穿透/交互并弹提示
-extern BOOL gH5GGWKActive;
-extern BOOL gH5GGWKPassthrough;
-extern void H5GGToggleWKPassthrough(void);
-
 @interface AppWinController : UIViewController
 @property UIViewController* bindVC;
 @end
@@ -147,40 +139,42 @@ extern void H5GGToggleWKPassthrough(void);
 {
     //NSLog(@"touchtest floatwin pointInside=%@, %@", NSStringFromCGPoint(point), event);
 
-    // [0.0.1 触摸穿透核心] 网页运行时，若处于「穿透模式」，只让悬浮球命中，
-    // 悬浮面板/网页整棵子树对触摸透明 —— 宿主游戏全屏可点击/滑动/操作，彻底解决
-    // "遮挡宿主"问题。悬浮球必须保留命中，否则用户无法【单击切回交互模式】或
-    // 【长按切回 OC】。交互模式(gH5GGWKPassthrough=NO)走下面原始逻辑。
-    BOOL webPassthrough = (gH5GGWKActive && gH5GGWKPassthrough);
+    // ============================================================================
+    // [0.0.1 最终修复] 确定性几何穿透 —— 不依赖任何易变状态开关
+    //
+    // 根因：floatWindow 是【全屏】UIWindow，它的 rootViewController.view 也是全屏
+    // 透明容器。之前依赖 gH5GGWKActive/gH5GGWKPassthrough 状态做判断，一旦状态
+    // 不对（例如点悬浮球把状态切成"网页交互"），全屏 rootVC.view 就会吞掉整屏触摸，
+    // 导致宿主游戏点击/滑动全部失效，只能隐藏悬浮界面才能操作。
+    //
+    // 方案：悬浮窗本身默认就支持穿透，且是固有行为：
+    //   1) 只有落在【悬浮球】矩形内 —— 命中（点击=显示/隐藏，长按=切回OC，拖拽）
+    //   2) 只有落在【原生面板 gNativePanel】矩形内 —— 命中（原生UI/网页可交互）
+    //   3) 其余所有区域（面板外的整个屏幕） —— 一律穿透到宿主游戏，可点击可滑动
+    //
+    // 这样：点悬浮球恢复为显示/隐藏；面板内网页/原生UI照常操作；面板外宿主随便操作。
+    // ============================================================================
+
+    // 1) 悬浮球：window 的直接子视图里，凡不是 rootVC.view 的可见子视图都参与命中
+    //    （悬浮球 floatBtn 直接挂在 floatWindow 上；alert 等临时视图也可能在此）
     int count = (int)self.subviews.count;
-    for (int i = count - 1; i >= 0;i-- ) {
-        UIView *childV = self.subviews[i];
-        // 穿透模式：跳过全屏 rootVC.view（含面板/网页），只判悬浮球
-        if (webPassthrough && childV == self.rootViewController.view) continue;
-        // 把当前坐标系上的点转换成子控件坐标系上的点.
+    for (int i = count - 1; i >= 0; i--) {
+        UIView* childV = self.subviews[i];
+        if (childV == self.rootViewController.view) continue;  // 全屏容器放到最后按矩形判定
+        if (childV.hidden || childV.alpha <= 0.01 || !childV.userInteractionEnabled) continue;
         CGPoint childP = [self convertPoint:point toView:childV];
-
-        // [0.0.1 触摸穿透修复] rootVC.view 是全屏透明容器，UIKit 默认在其 bounds 内
-        // 任意点都命中它自己，导致本 window 吞掉整块屏幕的触摸 —— 运行网页后宿主
-        // 游戏"除 webview 外其他区域点不动"的根因即在于此。
-        // 对根容器只判断其【可见子视图】（面板 / WKWebView 容器），容器自身不算命中：
-        // 面板内照常交互，面板外的 hitTest 返回 nil，触摸自然穿透到下层宿主 window。
-        if (childV == self.rootViewController.view) {
-            for (UIView* sub in childV.subviews) {
-                if (sub.hidden || sub.alpha <= 0.01 || !sub.userInteractionEnabled) continue;
-                CGPoint subP = [childV convertPoint:childP toView:sub];
-                UIView* fit = [sub hitTest:subP withEvent:event];
-                if (fit) return YES;
-            }
-            continue;
-        }
-
-        UIView *fitView = [childV hitTest:childP withEvent:event];
-        if(fitView) {
-            //NSLog(@"FloatWindow pointInside=%@", fitView);
-            return YES;
-        }
+        if ([childV hitTest:childP withEvent:event]) return YES;
     }
+
+    // 2) 原生面板：只在其矩形范围内命中。gNativePanel 在 rootVC.view 坐标系内，
+    //    而 rootVC.view 与 window 重合（全屏），convertRect 到 window 即屏幕矩形。
+    UIView* panel = gNativePanel;
+    if (panel && !panel.hidden && panel.alpha > 0.01 && panel.superview) {
+        CGRect panelRect = [panel.superview convertRect:panel.frame toView:self];
+        if (CGRectContainsPoint(panelRect, point)) return YES;
+    }
+
+    // 3) 面板外 + 悬浮球外 —— 穿透宿主
     return NO;
 }
 

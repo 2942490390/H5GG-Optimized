@@ -247,10 +247,8 @@ extern const char gH5GG_WKSHIMData[];
     if (!self.webView) return;
     self.closing = NO;
     _didInject = NO;
-    // [0.0.1] 标记网页运行态：FloatWindow 据此决定是否让触摸穿透宿主。
-    // 每次新运行都复位为「穿透模式」，保证宿主游戏立即可操作（不遮挡）。
-    gH5GGWKActive = YES;
-    gH5GGWKPassthrough = YES;
+    // [0.0.1] 触摸穿透是 FloatWindow 的固有几何行为（面板内交互/面板外穿透宿主），
+    // 不再依赖任何运行态开关。面板矩形即网页可交互区，面板外宿主照常操作。
     if (type == 1) {
         NSURL* u = [NSURL URLWithString:payload];
         if (!u || !u.scheme.length) { H5GGAlert(@"地址无效"); [self close]; return; }
@@ -527,9 +525,6 @@ extern const char gH5GG_WKSHIMData[];
     // 仅把容器从视图层级摘下 —— webView 及其 JS 环境仍然存活（strong 引用）
     [self.container removeFromSuperview];
     [self restoreNativePanel];
-    // [0.0.1] 退出网页运行态：恢复宿主触摸（FloatWindow 不再做网页穿透判断）
-    gH5GGWKActive = NO;
-    gH5GGWKPassthrough = YES;
     // 注意：不清 delegate、不 removeScriptMessageHandler、不 loadHTML 空白页
     self.closing = NO;
 }
@@ -545,9 +540,6 @@ extern const char gH5GG_WKSHIMData[];
     [self.webView loadHTMLString:@"<html><body></body></html>" baseURL:nil];
     [self.container removeFromSuperview];
     [self restoreNativePanel];
-    // [0.0.1] 退出网页运行态
-    gH5GGWKActive = NO;
-    gH5GGWKPassthrough = YES;
     // 不恢复/隐藏悬浮球 —— 本来就一直可见
     self.closing = NO;
 }
