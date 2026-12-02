@@ -111,6 +111,26 @@ NSThread* gWebThread=NULL;
 JSValue* gButtonAction=NULL;
 JSValue* gLayoutAction=NULL;
 
+// [0.0.1 触摸穿透] WebView 运行状态与穿透开关（FloatWindow.h 中 extern 声明）
+BOOL gH5GGWKActive = NO;
+BOOL gH5GGWKPassthrough = YES;   // 网页运行时默认穿透：宿主游戏可正常操作，悬浮球保留可点
+
+// [0.0.1] 单击悬浮球（网页模式下）切换「触摸穿透 / 网页可交互」并弹提示。
+// 网页模式：默认穿透(gH5GGWKPassthrough=YES)，宿主可点击滑动；
+// 单击悬浮球 → 切到交互模式，网页按钮/滚动可用；再单击 → 切回穿透。
+void H5GGToggleWKPassthrough(void)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gH5GGWKActive) return;   // 非网页模式不拦截悬浮球点击
+        gH5GGWKPassthrough = !gH5GGWKPassthrough;
+        if (gH5GGWKPassthrough) {
+            [H5GGNativeToast show:@"触摸穿透：已开启（可操作宿主游戏）"];
+        } else {
+            [H5GGNativeToast show:@"网页交互：已开启（可点击网页，长按悬浮球切回）"];
+        }
+    });
+}
+
 void onScreenLayoutChange(CGSize size)
 {
     NSLog(@"onScreenLayoutChange=%@", NSStringFromCGSize(size));

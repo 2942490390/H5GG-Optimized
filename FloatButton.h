@@ -159,6 +159,10 @@ extern void showFloatWindow(bool show);
 -(void)tapMe {
     if (self.didDrag) { self.didDrag = NO; return; }  // [v15] 拖拽结束不误判为点击
     NSLog(@"click FloatButton!");
+    // [0.0.1] 网页模式下，单击悬浮球 = 切换「触摸穿透 / 网页交互」；
+    // 这样既能默认穿透操作宿主游戏，又能在需要时切回网页点击。
+    // 非网页模式保持原行为（显示/隐藏面板）。
+    if (gH5GGWKActive) { H5GGToggleWKPassthrough(); return; }
     if(self.actionBlock){ _actionBlock(); }
 }
 

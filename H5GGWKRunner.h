@@ -84,9 +84,16 @@ extern const char gH5GG_WKSHIMData[];
     return self;
 }
 
+// [0.0.1 修复] 长按悬浮球 = 纯"界面切换"，绝不销毁 WebView/h5gg 环境。
+// 旧实现直接调 performClose：它 removeScriptMessageHandlerForName + 清 delegate +
+// loadHTML 空白页，而 ensureContainer 只在首次(!self.webView)时 add handler/shim，
+// 于是"切回 OC 再运行 HTML"时 h5ggBridge 消息处理器和 UIDelegate 永久缺失 →
+// h5gg 对象环境丢失（同步桥 prompt / 异步桥 postMessage 全废）。
+// 现在长按只隐藏 container、保留 webView/_engineCtx/userContentController/代理，
+// 再次运行时直接复用，h5gg 环境完整保留。
 - (void)onShouldClose:(NSNotification*)n {
-    if ([NSThread isMainThread]) [self performClose];
-    else dispatch_async(dispatch_get_main_queue(), ^{ [self performClose]; });
+    if ([NSThread isMainThread]) [self switchBackToNative];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [self switchBackToNative]; });
 }
 
 - (BOOL)isActive { return self.container && self.container.superview; }
@@ -240,6 +247,10 @@ extern const char gH5GG_WKSHIMData[];
     if (!self.webView) return;
     self.closing = NO;
     _didInject = NO;
+    // [0.0.1] 标记网页运行态：FloatWindow 据此决定是否让触摸穿透宿主。
+    // 每次新运行都复位为「穿透模式」，保证宿主游戏立即可操作（不遮挡）。
+    gH5GGWKActive = YES;
+    gH5GGWKPassthrough = YES;
     if (type == 1) {
         NSURL* u = [NSURL URLWithString:payload];
         if (!u || !u.scheme.length) { H5GGAlert(@"地址无效"); [self close]; return; }
@@ -490,16 +501,9 @@ extern const char gH5GG_WKSHIMData[];
 
 - (void)close { H5GGOnMain(^{ [self performClose]; }); }
 
-- (void)performClose {
-    if (![NSThread isMainThread] || self.closing) return;
-    self.closing = YES;
-    [self.webView stopLoading];
-    self.webView.UIDelegate = nil;
-    self.webView.navigationDelegate = nil;
-    [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"h5ggBridge"];
-    [self.webView loadHTMLString:@"<html><body></body></html>" baseURL:nil];
-    [self.container removeFromSuperview];
-    // [v17.4] 恢复运行时隐藏的 OC 子视图（顶栏/tabBar/页面/极光）—— 长按悬浮球切回原生 UI
+// [0.0.1 核心] 恢复 OC 界面（面板子视图 + panel 自身样式）。长按切换与关闭共用。
+- (void)restoreNativePanel {
+    // [v17.4] 恢复运行时隐藏的 OC 子视图（顶栏/tabBar/页面/极光）
     for (UIView* v in self.hiddenPanelSubviews) v.hidden = NO;
     self.hiddenPanelSubviews = nil;
     // [v17.5] 恢复 panel 自身背景/边框（运行 HTML 时被清成透明）
@@ -512,6 +516,38 @@ extern const char gH5GG_WKSHIMData[];
         self.savedPanelBorderColor = nil;
         self.savedPanelStyle = NO;
     }
+}
+
+// [0.0.1 修复] 长按悬浮球 = 纯界面切换：隐藏网页容器、恢复 OC 界面，
+// 但【完整保留】webView / _engineCtx / h5ggBridge 消息处理器 / 全部代理 / 已加载页面。
+// 这样再次运行 HTML 时 ensureContainer 直接复用，h5gg 对象环境不丢失。
+- (void)switchBackToNative {
+    if (![NSThread isMainThread] || self.closing) return;
+    self.closing = YES;
+    // 仅把容器从视图层级摘下 —— webView 及其 JS 环境仍然存活（strong 引用）
+    [self.container removeFromSuperview];
+    [self restoreNativePanel];
+    // [0.0.1] 退出网页运行态：恢复宿主触摸（FloatWindow 不再做网页穿透判断）
+    gH5GGWKActive = NO;
+    gH5GGWKPassthrough = YES;
+    // 注意：不清 delegate、不 removeScriptMessageHandler、不 loadHTML 空白页
+    self.closing = NO;
+}
+
+// 真正的关闭（仅网页内 h5gg.close() 主动调用）：清空页面内容释放内存，
+// 但【保留】消息处理器 / 代理 / engineCtx —— 这些是 h5gg 环境的根基，任何关闭路径都不能移除。
+- (void)performClose {
+    if (![NSThread isMainThread] || self.closing) return;
+    self.closing = YES;
+    [self.webView stopLoading];
+    // [0.0.1 修复] 移除以下三行：removeScriptMessageHandler / UIDelegate=nil / navigationDelegate=nil
+    // 它们会导致再次运行时 h5gg 对象环境永久丢失。
+    [self.webView loadHTMLString:@"<html><body></body></html>" baseURL:nil];
+    [self.container removeFromSuperview];
+    [self restoreNativePanel];
+    // [0.0.1] 退出网页运行态
+    gH5GGWKActive = NO;
+    gH5GGWKPassthrough = YES;
     // 不恢复/隐藏悬浮球 —— 本来就一直可见
     self.closing = NO;
 }

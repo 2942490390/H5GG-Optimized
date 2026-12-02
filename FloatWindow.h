@@ -11,6 +11,14 @@
 // 新版原生 UI 面板是否已安装：安装后不再隐藏 rootVC.view（其内容即为我们自己的 UI）
 extern UIView* gNativePanel;
 
+// [0.0.1 触摸穿透] WebView 运行状态与穿透开关（定义在 Tweak.mm）。
+//   gH5GGWKActive      : WKWebView 网页是否正在悬浮面板中显示
+//   gH5GGWKPassthrough : YES=网页区触摸穿透到宿主游戏（悬浮球仍可点）；NO=网页可交互
+//   H5GGToggleWKPassthrough : 单击悬浮球（网页模式下）切换穿透/交互并弹提示
+extern BOOL gH5GGWKActive;
+extern BOOL gH5GGWKPassthrough;
+extern void H5GGToggleWKPassthrough(void);
+
 @interface AppWinController : UIViewController
 @property UIViewController* bindVC;
 @end
@@ -138,9 +146,17 @@ extern UIView* gNativePanel;
 - (BOOL)pointInside:(CGPoint)point withEvent:(nullable UIEvent *)event;
 {
     //NSLog(@"touchtest floatwin pointInside=%@, %@", NSStringFromCGPoint(point), event);
+
+    // [0.0.1 触摸穿透核心] 网页运行时，若处于「穿透模式」，只让悬浮球命中，
+    // 悬浮面板/网页整棵子树对触摸透明 —— 宿主游戏全屏可点击/滑动/操作，彻底解决
+    // "遮挡宿主"问题。悬浮球必须保留命中，否则用户无法【单击切回交互模式】或
+    // 【长按切回 OC】。交互模式(gH5GGWKPassthrough=NO)走下面原始逻辑。
+    BOOL webPassthrough = (gH5GGWKActive && gH5GGWKPassthrough);
     int count = (int)self.subviews.count;
     for (int i = count - 1; i >= 0;i-- ) {
         UIView *childV = self.subviews[i];
+        // 穿透模式：跳过全屏 rootVC.view（含面板/网页），只判悬浮球
+        if (webPassthrough && childV == self.rootViewController.view) continue;
         // 把当前坐标系上的点转换成子控件坐标系上的点.
         CGPoint childP = [self convertPoint:point toView:childV];
 
