@@ -18,6 +18,7 @@
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#import <JavaScriptCore/JavaScriptCore.h>
 
 extern h5ggEngine* h5gg;
 extern UIView* gNativePanel;
@@ -44,11 +45,20 @@ extern const char gH5GG_WKSHIMData[];
 - (void)runJavaScript:(NSString*)code title:(NSString*)title;
 - (void)close;
 - (NSString*)evalJS:(NSString*)code;
+- (NSString*)hexFromColor:(UIColor*)color;
+- (JSContext*)engineContext;
+- (id)invokeH5gg:(NSString*)api args:(NSArray*)args ok:(BOOL*)ok;
+- (NSString*)jsValueLiteral:(id)val;
+- (NSString*)jsonString:(id)obj;
 @end
 
 @implementation H5GGWKRunner
 {
     BOOL _didInject;
+    // [v17.2] 宿主进程内的真实 JSContext：把 h5ggEngine 注入进去，借助 JSExport
+    // 协议自动完成「JS 短名 → OC 带参 selector / 参数类型转换 / 返回值转换」，
+    // 这样 shim 里 h5gg.xxx() 与 UIWebView 原版行为一致，彻底修复"h5gg 全部失效"。
+    JSContext* _engineCtx;
 }
 
 + (instancetype)shared {
@@ -102,12 +112,8 @@ extern const char gH5GG_WKSHIMData[];
         self.container.backgroundColor = [H5GGTheme bg];
         self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.container.clipsToBounds = YES;
-
-        // 顶部返回条（长按悬浮球也可切回）
-        UIButton* back = H5GGBtn(@"‹ 返回 H5GG", [H5GGTheme card2], 24);
-        [back addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-        self.backBtn = back;
-        [self.container addSubview:back];
+        // [v17.2] 不再放「‹ 返回 H5GG」按钮 —— 用户明确要求：运行后保留 WebView 页面，
+        // 返回/切换一律靠长按悬浮球（FloatButton 发 H5GGRunnerShouldClose 通知）。
     }
     self.container.frame = host.bounds;
     [host addSubview:self.container];
@@ -124,6 +130,23 @@ extern const char gH5GG_WKSHIMData[];
         WKUserScript* us = [[WKUserScript alloc] initWithSource:shimSrc
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
         [ucc addUserScript:us];
+
+        // [v17.2] 消除白色背景：在 documentStart 注入强制背景色 CSS。
+        // 网页自带的 body/html 白色背景会盖住 webView.backgroundColor，必须用
+        // !important 覆盖；颜色跟随系统深浅主题（H5GGTheme）。同时给 <img> 之外的
+        // 透明区域垫底色。用 try/catch 兼容 documentElement 尚未就绪的时机。
+        NSString* bgHex = [self hexFromColor:[H5GGTheme bg]] ?: @"#000000";
+        NSString* fgHex = [self hexFromColor:[H5GGTheme text]] ?: @"#ffffff";
+        NSString* css = [NSString stringWithFormat:
+            @"(function(){try{var s=document.createElement('style');"
+            "s.setAttribute('data-h5gg-theme','1');"
+            "s.textContent='html,body{background:%@ !important;color:%@ !important;"
+            "background-image:none !important}';"
+            "(document.head||document.documentElement).appendChild(s);}catch(e){}})();",
+            bgHex, fgHex];
+        WKUserScript* cssScript = [[WKUserScript alloc] initWithSource:css
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
+        [ucc addUserScript:cssScript];
         cfg.userContentController = ucc;
 
         self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
@@ -136,8 +159,17 @@ extern const char gH5GG_WKSHIMData[];
     }
     [self.container insertSubview:self.webView atIndex:0];
     self.webView.frame = self.container.bounds;
-    self.backBtn.frame = CGRectMake(6, 4, 110, 24);
+    // [v17.2] 无返回按钮：切换统一靠长按悬浮球
     // 不隐藏悬浮球、不新增全屏 window —— 宿主游戏始终可见可点
+}
+
+// [v17.2] UIColor → #RRGGBB（注入 CSS 用）
+- (NSString*)hexFromColor:(UIColor*)color {
+    if (!color) return nil;
+    CGFloat r=0,g=0,b=0,a=0;
+    if (![color getRed:&r green:&g blue:&b alpha:&a]) return nil;
+    return [NSString stringWithFormat:@"#%02X%02X%02X",
+            (unsigned)(r*255), (unsigned)(g*255), (unsigned)(b*255)];
 }
 
 - (NSString*)jsShellForCode:(NSString*)code {
@@ -217,9 +249,25 @@ extern const char gH5GG_WKSHIMData[];
     } else if ([api isEqualToString:@"closeRunner"]) {
         H5GGOnMain(^{ [self close]; });
         result = @"";
+    } else if ([api isEqualToString:@"pickScriptFile"]) {
+        // [v17.2] 异步选文件：转给 engineCtx 里的真实 h5gg.pickScriptFile(callback, types)，
+        // 回调经 __h5gg_emitFn → 页面 fnTable → 用户的 fn。
+        NSDictionary* fn = args.count > 0 ? args[0] : nil;
+        NSArray* types = args.count > 1 ? args[1] : @[];
+        id fid = [fn isKindOfClass:NSDictionary.class] ? fn[@"__fn"] : nil;
+        if (fid) {
+            NSString* js = [NSString stringWithFormat:
+                @"h5gg.pickScriptFile(function(p){__h5gg_emitFn(%@,p)},%@)",
+                [self jsValueLiteral:fid], [self jsValueLiteral:types]];
+            JSContext* ctx = [self engineContext];
+            @try { [ctx evaluateScript:js]; } @catch (NSException* e) { ok = NO; }
+            if (ctx.exception) { ctx.exception = nil; ok = NO; }
+        }
+        result = @"";
     } else {
-        // 通用：把 api/args 转发给 h5gg 的同步方法（尽力而为）
-        result = [self invokeH5gg:api args:args ok:&ok] ?: @"";
+        // 通用：把 api/args 转发给 engineCtx 里的真实 h5ggEngine（JSExport 自动映射）
+        id r = [self invokeH5gg:api args:args ok:&ok];
+        result = [self jsonString:r ?: @""];   // 统一 JSON 化，避免非字符串对象被当 NSString
     }
     if (cbid) [self respondToPage:cbid ok:ok data:result];
 }
@@ -232,41 +280,94 @@ extern const char gH5GG_WKSHIMData[];
     H5GGOnMain(^{ [self.webView evaluateJavaScript:js completionHandler:nil]; });
 }
 
+// [v17.2] data 传进来已经是 JSON 文本（jsonString: 产出），直接作为 JS 参数嵌入。
 - (void)respondToPage:(id)cbid ok:(BOOL)ok data:(NSString*)data {
+    NSString* payload = data.length ? data : @"\"\"";
     NSString* js = [NSString stringWithFormat:@"window.__h5gg_resp(%@,%@,%@)",
-        cbid, ok ? @"true" : @"false", [self jsLiteral:data ?: @""]];
+        cbid, ok ? @"true" : @"false", payload];
     H5GGOnMain(^{ [self.webView evaluateJavaScript:js completionHandler:nil]; });
 }
 
-// 用 NSInvocation 调 h5gg 的同名同步方法（参数均为 id/NSString，返回 id）
+// [v17.2 核心修复] h5ggEngine 的真实方法大多带冒号参数或经 JSExportAs 起了别名
+// （如 searchNumber:param2:param3:param4:），旧实现 NSSelectorFromString(@"searchNumber")
+// 根本查不到 → 全部返回 error → "h5gg 对象全废"。
+// 新方案：宿主进程内维护一个真实 JSContext，把 h5ggEngine 注入为 window.h5gg/gg。
+// JSExport 协议自动完成别名映射、参数类型转换、返回值转换，与 UIWebView 原版一致。
+- (JSContext*)engineContext {
+    if (_engineCtx) return _engineCtx;
+    _engineCtx = [[JSContext alloc] init];
+    __weak H5GGWKRunner* weakSelf = self;
+    _engineCtx.exceptionHandler = ^(JSContext* c, JSValue* ex) {
+        NSLog(@"[H5GG engineCtx] JS exception: %@", ex.toString);
+    };
+    if (h5gg) {
+        _engineCtx[@"h5gg"] = h5gg;
+        _engineCtx[@"gg"] = h5gg;
+    }
+    // 回调类 API 在 engineCtx 内用一个 JS 函数落地，把结果经本 runner 回传页面。
+    // pickScriptFile / hookLua / luaBridgeExecAsync 的 callback 参数由调用处包装。
+    _engineCtx[@"__h5gg_emitFn"] = ^(double fid, id arg) {
+        H5GGWKRunner* strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString* js = [NSString stringWithFormat:@"window.__h5gg_fnresp(%lld,%@)",
+            (long long)fid, [strongSelf jsLiteral:arg ?: @""]];
+        H5GGOnMain(^{ [strongSelf.webView evaluateJavaScript:js completionHandler:nil]; });
+    };
+    return _engineCtx;
+}
+
+// 把 OC 返回值（数组/字典/字符串/数字）转成 JS 字面量源码，供 evaluateJavaScript 拼接。
+- (NSString*)jsValueLiteral:(id)val {
+    if (!val) return @"null";
+    if ([val isKindOfClass:NSString.class]) return [self jsLiteral:val];
+    if ([val isKindOfClass:NSNumber.class]) return [val description];
+    if ([val isKindOfClass:NSArray.class] || [val isKindOfClass:NSDictionary.class]) {
+        NSError* e = nil;
+        NSData* d = [NSJSONSerialization dataWithJSONObject:val options:0 error:&e];
+        if (d) return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"null";
+    }
+    return [self jsLiteral:[val description] ?: @""];
+}
+
+// 在真实 JSContext 里调用 h5ggEngine 的方法并取回返回值。
+// api 是 JSExport 暴露给 JS 的方法名（如 searchNumber / getValue / getResultsCount）。
+// args 是 JSON 解码出的 Foundation 对象（NSString/NSNumber/NSArray/NSDictionary）。
 - (id)invokeH5gg:(NSString*)api args:(NSArray*)args ok:(BOOL*)ok {
     *ok = YES;
     if (!h5gg) { *ok = NO; return nil; }
-    SEL sel = NSSelectorFromString(api);
-    if (![h5gg respondsToSelector:sel]) { *ok = NO; return nil; }
-    NSMethodSignature* sig = [h5gg methodSignatureForSelector:sel];
-    if (!sig) { *ok = NO; return nil; }
-    NSInvocation* inv = [NSInvocation invocationWithMethodSignature:sig];
-    [inv setSelector:sel];
-    [inv setTarget:h5gg];
-    NSUInteger n = sig.numberOfArguments - 2;
-    for (NSUInteger i = 0; i < args.count && i < n; i++) {
-        id a = args[i];
-        if (![a isKindOfClass:NSObject.class]) a = [a description] ?: @"";
-        [inv setArgument:&a atIndex:(NSInteger)(i + 2)];
+    JSContext* ctx = [self engineContext];
+    if (!ctx) { *ok = NO; return nil; }
+    // 确保引擎始终注入（h5gg 可能在 runner 创建后才就绪）
+    ctx[@"h5gg"] = h5gg; ctx[@"gg"] = h5gg;
+
+    // 把回调占位对象 {__fn: id} 转成 engineCtx 内可调用的 JS 函数：
+    // function(x){ __h5gg_emitFn(id, x) }
+    NSMutableArray* jsArgs = [NSMutableArray array];
+    for (id a in (args ?: @[])) {
+        if ([a isKindOfClass:NSDictionary.class] && [a objectForKey:@"__fn"]) {
+            id fid = [a objectForKey:@"__fn"];
+            NSString* fn = [NSString stringWithFormat:
+                @"(function(x){try{__h5gg_emitFn(%@,x)}catch(e){}})",
+                [self jsValueLiteral:fid]];
+            [jsArgs addObject:fn];
+        } else {
+            [jsArgs addObject:[self jsValueLiteral:a]];
+        }
     }
-    @try { [inv invoke]; } @catch (NSException* e) { *ok = NO; return nil; }
-    const char* ret = sig.methodReturnType;
-    if (ret[0] == 'v') return @"";
-    if (ret[0] == '@') {
-        __unsafe_unretained id r = nil; [inv getReturnValue:&r]; return r;
+    NSString* argStr = [jsArgs componentsJoinedByString:@","];
+    NSString* expr = [NSString stringWithFormat:@"h5gg.%@(%@)", api ?: @"", argStr];
+
+    JSValue* ret = nil;
+    @try {
+        ret = [ctx evaluateScript:expr];
+    } @catch (NSException* e) {
+        *ok = NO; return nil;
     }
-    if (ret[0] == 'B' || ret[0] == 'c') { BOOL b = NO; [inv getReturnValue:&b]; return b ? @YES : @NO; }
-    if (ret[0] == 'i' || ret[0] == 'l' || ret[0] == 'q' || ret[0] == 'I' || ret[0] == 'L' || ret[0] == 'Q') {
-        long long v = 0; [inv getReturnValue:&v]; return @(v);
-    }
-    if (ret[0] == 'd' || ret[0] == 'f') { double v = 0; [inv getReturnValue:&v]; return @(v); }
-    return @"";
+    if (ctx.exception) { ctx.exception = nil; *ok = NO; return nil; }
+    if (!ret || ret.isUndefined || ret.isNull) return @"";
+    // JSValue → Foundation（JSExport 已把 OC 返回值转成合适的 JS 类型，这里再转回）
+    id obj = [ret toObject];
+    return obj ?: @"";
 }
 
 #pragma mark - WKUIDelegate：alert/confirm/prompt 主线程安全（根治"点不动"）
@@ -292,15 +393,10 @@ extern const char gH5GG_WKSHIMData[];
         NSString* api = req[@"api"] ?: @"";
         NSArray* args = [req[@"args"] isKindOfClass:NSArray.class] ? req[@"args"] : @[];
         BOOL ok = YES;
-        id result = nil;
-        if ([api isEqualToString:@"closeRunner"]) { H5GGOnMain(^{ [self close]; }); result = @""; }
-        else if ([api isEqualToString:@"openURL"]) {
-            NSString* u = args.count ? args[0] : @"";
-            H5GGOnMain(^{ [self runURL:u title:u]; });
-            result = @"";
-        } else {
-            result = [self invokeH5gg:api args:args ok:&ok];
-        }
+        // [v17.2] 全部统一走 engineCtx 里的真实 h5ggEngine：
+        // closeRunner/openURL/openHTML/openJS 在 h5ggEngine 里的实现本身就会调本 runner，
+        // 行为与 UIWebView 原版一致，无需在此特殊分支（特殊分支反而会造成逻辑不一致）。
+        id result = [self invokeH5gg:api args:args ok:&ok];
         NSString* dataStr = [self jsonString:result ?: @""];
         NSDictionary* resp = @{ @"ok": @(ok), @"data": dataStr };
         NSString* json = [self jsonString:resp];

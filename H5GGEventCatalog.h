@@ -87,18 +87,30 @@ extern "C" const unsigned int gH5GG_SKYEVENTSSize __attribute__((weak));
     return nil;  // 无外部文件 → loadInternal 会退回嵌入数据
 }
 
-// [v17.1] 从嵌入 dylib 的 JSON 取数据（LiveContainer 沙盒下外部路径全失效时的最终兜底）
+// [v17.2 关键修复] 从嵌入 dylib 的 JSON 取数据（LiveContainer 沙盒下外部路径全失效时的最终兜底）
+//
+// 根因回顾：v17.1 的截断逻辑是 `c == '0'`，把字符 '0'(0x30) 当成截断符。
+// 但 INCTXT(incbin) 的哨兵是真正的 NUL 字节 0x00（见 incbin.h: INCBIN_BYTE "0\n"，
+// 汇编 .byte 0 写入的是数值 0，不是 ASCII '0'）。真实尾部字节序列是 `}]}\0\1...`。
+// 于是尾部 NUL 没被剥掉 → NSJSONSerialization 报 "Extra data" → root=nil → 退回
+// 12 个无参数兜底事件 —— 这正是用户看到的"事件模板都没有参数了"。
+//
+// 正确做法：找 JSON 对象的真正结束符 '}'（本文件是 { "events": [...] }，结尾 '}'），
+// 只保留到最后一个 '}'，其后的 NUL / 换行 / 其它符号字节一律丢弃。
 - (NSData*)embeddedEventsData {
     if (!gH5GG_SKYEVENTSData || !gH5GG_SKYEVENTSSize) return nil;
-    NSUInteger len = (NSUInteger)gH5GG_SKYEVENTSSize;
-    // INCTXT 末尾拼接了一个 "0\n" 哨兵，去掉尾部非 JSON 字符（'0' 和换行）。
-    while (len > 0) {
-        char c = gH5GG_SKYEVENTSData[len - 1];
-        if (c == '0' || c == '\n' || c == '\r' || c == ' ' || c == '\t') len--;
-        else break;
+    NSUInteger size = (NSUInteger)gH5GG_SKYEVENTSSize;
+    if (!size) return nil;
+    // 从尾部往前找第一个 '}'（JSON 顶层对象结束符）。INC 哨兵是 0x00/换行，都在 '}' 之后。
+    NSUInteger end = 0;
+    NSUInteger i = size;
+    while (i > 0) {
+        i--;
+        char c = gH5GG_SKYEVENTSData[i];
+        if (c == '}') { end = i + 1; break; }   // 含 '}' 本身
     }
-    if (!len) return nil;
-    return [NSData dataWithBytes:gH5GG_SKYEVENTSData length:len];
+    if (!end) return nil;
+    return [NSData dataWithBytes:gH5GG_SKYEVENTSData length:end];
 }
 
 - (void)reload {
