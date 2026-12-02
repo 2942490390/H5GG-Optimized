@@ -109,7 +109,8 @@ extern const char gH5GG_WKSHIMData[];
 
     if (!self.container) {
         self.container = [[UIView alloc] initWithFrame:host.bounds];
-        self.container.backgroundColor = [H5GGTheme bg];
+        // [v17.3] 固定深色浏览器底，绝不出现白色（不跟随系统浅色主题）
+        self.container.backgroundColor = [UIColor colorWithRed:0.055 green:0.067 blue:0.090 alpha:1.0];
         self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.container.clipsToBounds = YES;
         // [v17.2] 不再放「‹ 返回 H5GG」按钮 —— 用户明确要求：运行后保留 WebView 页面，
@@ -131,12 +132,11 @@ extern const char gH5GG_WKSHIMData[];
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
         [ucc addUserScript:us];
 
-        // [v17.2] 消除白色背景：在 documentStart 注入强制背景色 CSS。
-        // 网页自带的 body/html 白色背景会盖住 webView.backgroundColor，必须用
-        // !important 覆盖；颜色跟随系统深浅主题（H5GGTheme）。同时给 <img> 之外的
-        // 透明区域垫底色。用 try/catch 兼容 documentElement 尚未就绪的时机。
-        NSString* bgHex = [self hexFromColor:[H5GGTheme bg]] ?: @"#000000";
-        NSString* fgHex = [self hexFromColor:[H5GGTheme text]] ?: @"#ffffff";
+        // [v17.3] 消除白色背景：运行 HTML 后的浏览器视图始终用固定深色底，
+        // 不跟随系统浅色主题（浅色下 [H5GGTheme bg] 是 #F2F4F8 白，用户明确不要白色）。
+        // 网页自带白底会盖住 webView.backgroundColor，故用 !important 强制覆盖。
+        NSString* bgHex = @"#0E1117";   // 固定深色浏览器底
+        NSString* fgHex = @"#E6EBF7";   // 固定浅色文字
         NSString* css = [NSString stringWithFormat:
             @"(function(){try{var s=document.createElement('style');"
             "s.setAttribute('data-h5gg-theme','1');"
@@ -152,7 +152,7 @@ extern const char gH5GG_WKSHIMData[];
         self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
         self.webView.navigationDelegate = self;
         self.webView.UIDelegate = self;
-        self.webView.backgroundColor = [H5GGTheme bg];
+        self.webView.backgroundColor = [UIColor colorWithRed:0.055 green:0.067 blue:0.090 alpha:1.0];
         self.webView.opaque = YES;
         self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         if (@available(iOS 11.0, *)) self.webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -177,12 +177,12 @@ extern const char gH5GG_WKSHIMData[];
     NSString* shell = [NSString stringWithFormat:
         @"<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<style>html,body{margin:0;background:transparent;color:%@;font:12px ui-monospace,Menlo,monospace}"
+        "<style>html,body{margin:0;background:transparent;color:#E6EBF7;font:12px ui-monospace,Menlo,monospace}"
         "#o{padding:8px;white-space:pre-wrap}</style></head><body><div id='o'></div>"
         "<script>var O=document.getElementById('o');function w(s){var d=document.createElement('div');d.textContent=s;O.appendChild(d);}"
         "console.log=function(){w('› '+[].slice.call(arguments).join(' '))};console.error=function(){w('✗ '+[].slice.call(arguments).join(' '))};"
         "window.onerror=function(m){w('✗ '+m)};try{eval(%@)}catch(e){console.error(e.message)}</script></body></html>",
-        [H5GGTheme isDark] ? @"#e6ebf7" : @"#1c2230", [self jsLiteral:safe]];
+        [self jsLiteral:safe]];
     return shell;   // 用 html 字符串承载，下面 _run 走 type=0
 }
 
@@ -443,7 +443,27 @@ extern const char gH5GG_WKSHIMData[];
 
 #pragma mark - WKNavigationDelegate
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
-    // shim 在 documentStart 已注入，这里只做兜底桥接检查
+    // [v17.3] 网页加载完成后再次强制注入主题背景：documentStart 时 body 可能尚不存在，
+    // 或页面脚本在加载过程中改写了 body 样式。didFinish 时 DOM 完整，直接设置
+    // documentElement/body 的行内样式（!important）+ 追加 <style> 兜底，彻底消除白底。
+    NSString* bgHex = @"#0E1117";   // 与容器一致，固定深色
+    NSString* fgHex = @"#E6EBF7";
+    NSString* js = [NSString stringWithFormat:
+        @"(function(){try{var c='%@',f='%@';"
+        "var de=document.documentElement,b=document.body;"
+        "if(de){de.style.setProperty('background',c,'important');"
+        "de.style.setProperty('background-color',c,'important');"
+        "de.style.setProperty('color',f,'important');}"
+        "if(b){b.style.setProperty('background',c,'important');"
+        "b.style.setProperty('background-color',c,'important');"
+        "b.style.setProperty('color',f,'important');}"
+        "var s=document.getElementById('__h5gg_theme_style');"
+        "if(!s){s=document.createElement('style');s.id='__h5gg_theme_style';"
+        "(document.head||de).appendChild(s);}"
+        "s.textContent='html,body{background:'+c+'!important;background-color:'+c+'!important;"
+        "color:'+f+'!important;background-image:none!important}';"
+        "}catch(e){}})();", bgHex, fgHex];
+    [webView evaluateJavaScript:js completionHandler:nil];
 }
 
 #pragma mark - 执行 / 关闭

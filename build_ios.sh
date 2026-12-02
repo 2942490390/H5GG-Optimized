@@ -77,17 +77,17 @@ cp "$ROOT/resources/SkyEvents.json" "$DEBDIR/usr/lib/H5GG/SkyEvents.json"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 17.2.0-studio
+Version: 17.3.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v17.2 Studio - FIXES: (1) event templates lost all parameters - embedded JSON truncation checked char '0'(0x30) but incbin appends NUL byte 0x00, so NSJSONSerialization rejected trailing data and fell back to 12 parameterless events; now trims to last real '}' so all 1337 events with full params load. (2) h5gg object completely unusable in WKWebView - shim used JS short names but OC looked up NSSelectorFromString(api) while real selectors carry colon params / JSExportAs aliases; now a real JSContext injects h5ggEngine so JSExport handles alias/param/return conversion exactly like UIWebView. (3) white background on H5 pages - forced theme-colored CSS via documentStart user script. (4) removed in-page back button - returning now exclusively via long-press floating ball. v17.1: event-template tap crash + HTML runtime crash fixes. v17 Studio UI & UX overhaul. Bridge page: State field next to 5.3 chip, right work panel only on Home, compact header, helper removed, set-State auto-executes, bottom code area removed. Event templates: 1337 events searchable by Chinese/English, picker jumps to console and fills template. Console: taller code box, Clear-Input and Format. Script page: JS-Script/H5-Home buttons, HTML/JS/URL render in WKWebView inside floating panel (host game & ball visible, long-press ball to return). v16: exact Sky 0.16.8 no-hook direct chain. v15: auto-bootstrap & crash fixes.
+Description: H5GG v17.3 Studio - UI/UX: (1) header subtitle no longer hardcodes Goba/Sky version - neutral 'H5GG Studio - ggLua/Host Lua bridge'. (2) Script page rebuilt: JS-Script/H5-Home are now segmented tabs (like console gg/Host Lua) - user picks mode then taps Open; no hardcoded github URL or baked JS; inputs persisted. (3) HTML runtime view uses fixed dark browser background (never white, ignores system light mode) plus forced CSS on documentStart and didFinish. (4) Lua Console: code area enlarged to 60%, execute button moved onto the same row as the gg/Host-Lua segmented tab. v17.2: event params (incbin NUL), h5gg object (real JSContext), white bg, return-via-longpress fixes. v16: exact Sky 0.16.8 no-hook direct chain. v15: auto-bootstrap & crash fixes.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.2.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.3.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.2.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.3.0-studio_iphoneos-arm.deb"

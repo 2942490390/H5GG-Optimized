@@ -885,92 +885,127 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // ===========================================================================
 // 4. 脚本 IDE（内嵌自研 H5 页面）
 // ===========================================================================
-@interface H5GGScriptVC : H5GGPageVC
-@property (nonatomic, strong) UITextField* urlField;
-@property (nonatomic, strong) UIButton* openUrlBtn;
-@property (nonatomic, strong) UIButton* jsBtn;
-@property (nonatomic, strong) UIButton* homeBtn;
+@interface H5GGScriptVC : H5GGPageVC <UITextViewDelegate>
+@property (nonatomic, strong) UISegmentedControl* modeTab;   // 在线网址 / JS脚本 / H5主页
+@property (nonatomic, strong) UITextField* urlField;          // 网址 / H5主页 地址
+@property (nonatomic, strong) UITextView* codeView;           // JS脚本代码编辑区
+@property (nonatomic, strong) UIButton* openBtn;              // 右侧「打开」按钮
 @end
 @implementation H5GGScriptVC
 
-- (NSString*)defaultHome {
-    return @"https://github.com/KanapoXY/h5gg-ios27";
-}
+// [v17.3] 不再写死 github 链接 / 写死 JS 代码。
+// 三种模式由用户通过 tab 自行选择，内容全部由用户输入；主页地址与 JS 代码持久化到 NSUserDefaults。
+static NSString* const kH5GGHomeURLKey  = @"h5gg.script.homeURL";
+static NSString* const kH5GGJSCodeKey   = @"h5gg.script.jsCode";
+
+- (NSInteger)currentMode { return self.modeTab ? self.modeTab.selectedSegmentIndex : 0; }
 
 - (void)buildContent {
-    // [v17] 原生运行工具栏：在线地址输入框 + JS脚本 / H5主页 / 打开 按钮。
-    // 彻底绕开 Index.html 里 prompt → WebThread 死锁崩溃的旧链路。
-    self.urlField = H5GGFld(@"输入网址 https:// 或点「H5主页」", 26);
+    // [v17.3] 液态玻璃 tab（与控制台「gg.*内嵌 / 宿主Lua」同款胶囊样式）
+    self.modeTab = [[UISegmentedControl alloc] initWithItems:@[@"在线网址", @"JS脚本", @"H5主页"]];
+    self.modeTab.selectedSegmentIndex = 0;
+    if (@available(iOS 13.0, *)) {
+        self.modeTab.selectedSegmentTintColor = [H5GGTheme accent];
+        [self.modeTab setTitleTextAttributes:@{NSForegroundColorAttributeName:[UIColor whiteColor],
+                                               NSFontAttributeName:[H5GGTheme font:10 bold:YES]}
+                                    forState:UIControlStateSelected];
+        [self.modeTab setTitleTextAttributes:@{NSForegroundColorAttributeName:[H5GGTheme text2],
+                                               NSFontAttributeName:[H5GGTheme font:10 bold:NO]}
+                                    forState:UIControlStateNormal];
+    }
+    [self.modeTab addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scroll addSubview:self.modeTab];
+
+    // 右侧「打开」按钮
+    self.openBtn = H5GGBtn(@"打开", [H5GGTheme accent], 26);
+    [self.openBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.openBtn];
+
+    // 网址 / H5主页 单行输入框
+    self.urlField = H5GGFld(@"输入网址：https://... （H5主页模式填你的主页地址）", 30);
     self.urlField.keyboardType = UIKeyboardTypeURL;
-    self.urlField.tag = 70;
+    self.urlField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.urlField.autocorrectionType = UITextAutocorrectionTypeNo;
     [self.scroll addSubview:self.urlField];
 
-    self.openUrlBtn = H5GGBtn(@"打开", [H5GGTheme accent], 26);
-    self.openUrlBtn.tag = 71;
-    [self.openUrlBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
-    [self.scroll addSubview:self.openUrlBtn];
+    // JS脚本多行代码编辑区
+    self.codeView = [[UITextView alloc] init];
+    self.codeView.backgroundColor = [H5GGTheme card];
+    self.codeView.textColor = [H5GGTheme text];
+    self.codeView.font = [H5GGTheme mono:11 bold:NO];
+    self.codeView.layer.cornerRadius = 8;
+    self.codeView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
+    self.codeView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.codeView.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.codeView.spellCheckingType = UITextSpellCheckingTypeNo;
+    self.codeView.delegate = self;
+    [self.scroll addSubview:self.codeView];
 
-    self.jsBtn = H5GGBtn(@"JS脚本", [H5GGTheme card2], 26);
-    self.jsBtn.tag = 72;
-    [self.jsBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
-    [self.scroll addSubview:self.jsBtn];
+    // 恢复上次输入（不写死任何默认值）
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+    self.urlField.text = [ud stringForKey:kH5GGHomeURLKey] ?: @"";
+    self.codeView.text = [ud stringForKey:kH5GGJSCodeKey] ?: @"";
+    [self applyModeVisibility];
+}
 
-    self.homeBtn = H5GGBtn(@"H5主页", [H5GGTheme card2], 26);
-    self.homeBtn.tag = 73;
-    [self.homeBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
-    [self.scroll addSubview:self.homeBtn];
+- (void)applyModeVisibility {
+    NSInteger mode = [self currentMode];
+    BOOL js = (mode == 1);
+    self.urlField.hidden = js;
+    self.codeView.hidden = !js;
+    if (mode == 0) self.urlField.placeholder = @"输入网址：https://...";
+    else if (mode == 2) self.urlField.placeholder = @"输入你的 H5 主页地址：https://...";
+    [self.view setNeedsLayout];
+}
 
-    if (floatH5) {
-        floatH5.frame = CGRectZero;
-        floatH5.backgroundColor = [UIColor clearColor];
-        floatH5.opaque = NO;
-        [self.view addSubview:floatH5];
-    }
+- (void)modeChanged:(UISegmentedControl*)seg {
+    [self applyModeVisibility];
+    [self layoutContent];
 }
 
 - (void)runAction:(UIButton*)b {
     if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
     [self.view endEditing:YES];
-    if (b.tag == 71) {           // 打开网址
-        NSString* u = [self.urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (!u.length) { [H5GGNativeToast show:@"请先输入网址"]; return; }
-        if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"]) u = [@"https://" stringByAppendingString:u];
-        [h5gg openURL:u title:u];
-        [H5GGNativeToast show:@"已在网页视图打开（长按悬浮球切回）"];
-    } else if (b.tag == 72) {    // JS脚本：运行编辑器里的代码
-        NSString* code = @"";
-        // 从 Index.html 编辑器取代码（若 JSContext 可用）
-        @try {
-            JSContext* ctx = floatH5.jscontext;
-            JSValue* v = ctx[@"document"][@"getElementById"];
-            if (v) code = [[ctx evaluateScript:@"(document.getElementById('code')||{}).value||''"] toString] ?: @"";
-        } @catch (NSException* e) { code = @""; }
-        if (!code.length) code = @"console.log('H5GG JS 运行正常');";
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+    NSInteger mode = [self currentMode];
+    if (mode == 1) {                 // JS脚本：运行用户自己输入的代码
+        NSString* code = [self.codeView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!code.length) { [H5GGNativeToast show:@"请先输入 JS 代码"]; return; }
+        [ud setObject:self.codeView.text forKey:kH5GGJSCodeKey];
         [h5gg openJS:code title:@"JS脚本"];
         [H5GGNativeToast show:@"已运行 JS（长按悬浮球切回）"];
-    } else if (b.tag == 73) {    // H5主页
-        NSString* u = [self defaultHome];
-        self.urlField.text = u;
-        [h5gg openURL:u title:@"H5主页"];
-        [H5GGNativeToast show:@"已打开 H5 主页（长按悬浮球切回）"];
+    } else {                          // 在线网址 / H5主页
+        NSString* u = [self.urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!u.length) { [H5GGNativeToast show:mode == 2 ? @"请先输入 H5 主页地址" : @"请先输入网址"]; return; }
+        if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"] && ![u hasPrefix:@"file://"])
+            u = [@"https://" stringByAppendingString:u];
+        [ud setObject:self.urlField.text forKey:kH5GGHomeURLKey];
+        [h5gg openURL:u title:(mode == 2 ? @"H5主页" : u)];
+        [H5GGNativeToast show:@"已在浏览器视图打开（长按悬浮球切回）"];
     }
+}
+
+- (BOOL)textView:(UITextView*)tv shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text {
+    return YES;   // 保留换行，JS 代码多行
 }
 
 - (void)layoutContent {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
     CGFloat reserve = H5GGTabReserve(self.view.bounds.size);
-    CGFloat pad = 6, gap = 5;
-    CGFloat toolbarY = 4, toolbarH = 26;
-    CGFloat btnW = 56;
-    CGFloat urlW = MAX(80, w - 2*pad - 3*gap - 3*btnW);
-    self.urlField.frame = CGRectMake(pad, toolbarY, urlW, toolbarH);
-    CGFloat bx = pad + urlW + gap;
-    self.openUrlBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH); bx += btnW + gap;
-    self.jsBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH); bx += btnW + gap;
-    self.homeBtn.frame = CGRectMake(bx, toolbarY, btnW, toolbarH);
+    CGFloat pad = 8, gap = 6;
+    CGFloat top = 6, tabH = 28;
 
-    CGFloat ideTop = toolbarY + toolbarH + 6;
-    if (floatH5) floatH5.frame = CGRectMake(0, ideTop, w, MAX(80, h - ideTop - reserve));
+    // 第 1 行：液态玻璃 tab（左） + 打开按钮（右，同一行）
+    CGFloat btnW = 62;
+    CGFloat tabW = MAX(120, w - 2*pad - btnW - gap);
+    self.modeTab.frame = CGRectMake(pad, top, tabW, tabH);
+    self.openBtn.frame = CGRectMake(w - pad - btnW, top, btnW, tabH);
+
+    CGFloat bodyTop = top + tabH + gap;
+    CGFloat bodyH = MAX(80, h - bodyTop - reserve - 6);
+    self.urlField.frame = CGRectMake(pad, bodyTop, w - 2*pad, 30);
+    self.codeView.frame = CGRectMake(pad, bodyTop, w - 2*pad, bodyH);
+    self.scroll.contentSize = CGSizeMake(w, bodyTop + bodyH + 8);
 }
 @end
 
@@ -1811,8 +1846,9 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     self.headTitle.tag = 1;
     [hv addSubview:self.headTitle];
 
-    NSString* sub = [NSString stringWithFormat:@"GoBa 定制版 · v%@ · Sky 0.16.8 直链",
-                     @H5GG_VERSION_STR];
+    // [v17.3] 副标题改为中性描述：不写死任何个人/品牌（Goba），也不写死 Sky 版本号。
+    // 版本信息用户可在「设置」页查看，标题栏只保留简洁定位。
+    NSString* sub = @"H5GG Studio · 内嵌 ggLua / 宿主 Lua 桥接";
     self.headSubtitle = H5GGLbl(sub, 9, NO, [H5GGTheme text2]);
     self.headSubtitle.tag = 2;
     [hv addSubview:self.headSubtitle];

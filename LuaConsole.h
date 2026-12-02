@@ -160,36 +160,47 @@ static UIWindow* gLuaConsoleWindow = nil;
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height, pad = 8;
     CGFloat y = 5;
-
-    self.titleLabel.frame = CGRectMake(pad + 2, y + 2, 110, 15);
     CGFloat bh = 23;
 
-    // [v17] 按钮两行排布，避免拥挤；执行/清屏/清空输入/格式化 + 浮窗/关闭
+    // [v17.3 布局重做]
+    //  第 1 行：标题（左） + 清空输入 / 格式化 / 清屏（右，靠右排）
+    //  第 2 行：液态玻璃 tab「gg.*内嵌 / 宿主Lua」（左） + 执行按钮（同一行右边）
+    //  下面：代码框占大头（约 60%），输出框占剩余（约 40%）。
+    // 目的：执行按钮不再独占一行，把省下的高度全给代码区，空间利用更合理。
+
+    // ---- 第 1 行：标题 + 辅助按钮 ----
+    self.titleLabel.frame = CGRectMake(pad + 2, y + 3, 120, 16);
+    // 非嵌入态（独立浮窗）才显示浮窗/关闭按钮，贴在标题行最右
     if (!self.embedded) {
         self.closeBtn.frame = CGRectMake(w - pad - 24, y, 24, bh);
-        self.fullBtn.frame = CGRectMake(w - pad - 24 - 46 - 4, y, 46, bh);
-        self.runBtn.frame = CGRectMake(w - pad - 24 - 46 - 4 - 50 - 4, y, 50, bh);
+        self.fullBtn.frame  = CGRectMake(w - pad - 24 - 4 - 40, y, 40, bh);
     } else {
         self.closeBtn.frame = CGRectZero;
-        self.fullBtn.frame = CGRectZero;
-        self.runBtn.frame = CGRectMake(w - pad - 50, y, 50, bh);
+        self.fullBtn.frame  = CGRectZero;
     }
-    // 第二行：清空输入 / 格式化 / 清屏（靠右）
-    y += bh + 3;
-    self.clearBtn.frame = CGRectMake(w - pad - 46, y, 46, bh);
-    self.formatBtn.frame = CGRectMake(w - pad - 46 - 4 - 46, y, 46, bh);
-    self.clearInputBtn.frame = CGRectMake(w - pad - 46 - 4 - 46 - 4 - 60, y, 60, bh);
+    // 清屏 / 格式化 / 清空输入，从右往左排在浮窗/关闭左侧
+    CGFloat ax = (self.embedded ? w - pad : w - pad - 24 - 4 - 40 - 4);
+    self.clearBtn.frame      = CGRectMake(ax - 44, y, 44, bh);
+    self.formatBtn.frame     = CGRectMake(ax - 44 - 4 - 48, y, 48, bh);
+    self.clearInputBtn.frame = CGRectMake(ax - 44 - 4 - 48 - 4 - 60, y, 60, bh);
     y += bh + 4;
 
-    self.modeSwitch.frame = CGRectMake(pad, y, MIN(220, w - 2*pad), 22);
-    y += 26;
+    // ---- 第 2 行：tab（左） + 执行（右，与 tab 同一行） ----
+    CGFloat tabW = MIN(220, MAX(140, w - 2*pad - 70));
+    self.modeSwitch.frame = CGRectMake(pad, y, tabW, 24);
+    self.runBtn.frame = CGRectMake(w - pad - 64, y, 64, 24);
+    y += 24 + 5;
 
-    // [v17] 代码框加高：占可用高度的 48%（原来 36%），代码多也看得全
-    CGFloat rest = MAX(80, h - y - pad);
-    CGFloat codeH = MAX(90, rest * 0.48);
+    // ---- 代码框（加大） + 输出框 ----
+    CGFloat rest = MAX(90, h - y - pad);
+    CGFloat gap = 5;
+    // 代码区占 60%，输出区占 40%；两端都设下限保证可用
+    CGFloat codeH = MAX(110, rest * 0.60);
+    CGFloat outH  = rest - codeH - gap;
+    if (outH < 46) { outH = 46; codeH = MAX(90, rest - outH - gap); }
     self.codeView.frame = CGRectMake(pad, y, w - 2*pad, codeH);
-    y += codeH + 5;
-    self.outputView.frame = CGRectMake(pad, y, w - 2*pad, MAX(40, h - y - pad));
+    y += codeH + gap;
+    self.outputView.frame = CGRectMake(pad, y, w - 2*pad, MAX(40, outH));
 }
 
 - (void)appendLine:(NSString*)line isError:(BOOL)isError
