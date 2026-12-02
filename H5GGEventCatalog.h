@@ -15,6 +15,11 @@
 
 #import <Foundation/Foundation.h>
 
+// [v17.1] 嵌入 dylib 的 1337 事件 JSON（由 Tweak.mm 的 INCTXT(H5GG_SKYEVENTS,...) 生成）。
+// 用 weak 引用 + 存在性检查，避免任何翻译单元未嵌入时链接/运行崩溃。
+extern "C" const char gH5GG_SKYEVENTSData[] __attribute__((weak));
+extern "C" const unsigned int gH5GG_SKYEVENTSSize __attribute__((weak));
+
 @interface H5GGEventParam : NSObject
 @property (nonatomic, copy) NSString* name;
 @property (nonatomic, copy) NSString* type;
@@ -61,18 +66,39 @@
 
 - (NSArray<H5GGEventEntry*>*)allEvents { return _allEvents ?: @[]; }
 
-// 依次尝试多个数据路径，用户自定义优先
+// [v17.1 崩溃修复] 旧实现用 @[...] 数组字面量，其中
+// [[NSBundle mainBundle] pathForResource:...] 在 LiveContainer/越狱注入环境返回 nil，
+// 数组字面量插入 nil 直接抛 NSException（`attempt to insert nil object from objects[3]`）。
+// 改为逐个 append 且判空，任何返回 nil 的路径都被安全跳过。
 - (NSString*)findJSONPath {
-    NSArray* candidates = @[
-        [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/H5GG/SkyEvents.json"],
-        @"/usr/lib/H5GG/SkyEvents.json",
-        @"/Library/H5GG/SkyEvents.json",
-        [[NSBundle mainBundle] pathForResource:@"SkyEvents" ofType:@"json"],
-    ];
+    NSMutableArray* candidates = [NSMutableArray array];
+    NSString* home = NSHomeDirectory();
+    if (home.length) {
+        NSString* p = [home stringByAppendingPathComponent:@"Documents/H5GG/SkyEvents.json"];
+        if (p.length) [candidates addObject:p];
+    }
+    [candidates addObject:@"/usr/lib/H5GG/SkyEvents.json"];
+    [candidates addObject:@"/Library/H5GG/SkyEvents.json"];
+    NSString* bundled = [[NSBundle mainBundle] pathForResource:@"SkyEvents" ofType:@"json"];
+    if (bundled.length) [candidates addObject:bundled];   // nil 安全：不加入数组
     for (NSString* p in candidates) {
         if (p.length && [[NSFileManager defaultManager] fileExistsAtPath:p]) return p;
     }
-    return nil;
+    return nil;  // 无外部文件 → loadInternal 会退回嵌入数据
+}
+
+// [v17.1] 从嵌入 dylib 的 JSON 取数据（LiveContainer 沙盒下外部路径全失效时的最终兜底）
+- (NSData*)embeddedEventsData {
+    if (!gH5GG_SKYEVENTSData || !gH5GG_SKYEVENTSSize) return nil;
+    NSUInteger len = (NSUInteger)gH5GG_SKYEVENTSSize;
+    // INCTXT 末尾拼接了一个 "0\n" 哨兵，去掉尾部非 JSON 字符（'0' 和换行）。
+    while (len > 0) {
+        char c = gH5GG_SKYEVENTSData[len - 1];
+        if (c == '0' || c == '\n' || c == '\r' || c == ' ' || c == '\t') len--;
+        else break;
+    }
+    if (!len) return nil;
+    return [NSData dataWithBytes:gH5GG_SKYEVENTSData length:len];
 }
 
 - (void)reload {
@@ -81,13 +107,25 @@
 
 - (void)loadInternal {
     NSMutableArray* result = [NSMutableArray array];
+    // [v17.1] 优先外部文件（用户可覆盖更新），读不到再用嵌入数据（LiveContainer 兜底）。
     NSString* path = [self findJSONPath];
     NSError* err = nil;
     NSData* data = path ? [NSData dataWithContentsOfFile:path] : nil;
     NSDictionary* root = nil;
     if (data) {
-        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
-        if ([obj isKindOfClass:NSDictionary.class]) root = obj;
+        @try {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+            if ([obj isKindOfClass:NSDictionary.class]) root = obj;
+        } @catch (NSException* e) { root = nil; }
+    }
+    if (!root) {
+        NSData* embedded = [self embeddedEventsData];
+        if (embedded) {
+            @try {
+                id obj = [NSJSONSerialization JSONObjectWithData:embedded options:0 error:nil];
+                if ([obj isKindOfClass:NSDictionary.class]) root = obj;
+            } @catch (NSException* e) { root = nil; }
+        }
     }
     NSArray* arr = [root isKindOfClass:NSDictionary.class] ? root[@"events"] : nil;
     if ([arr isKindOfClass:NSArray.class] && arr.count) {

@@ -154,7 +154,13 @@ extern const char gH5GG_WKSHIMData[];
     return shell;   // 用 html 字符串承载，下面 _run 走 type=0
 }
 
-- (NSString*)jsLiteral:(NSString*)s {
+// [v17.1 崩溃修复] 参数改为 id：调用方可能传入 NSInvocation 返回的任意对象，
+// 旧实现按 NSString 处理（length/characterAtIndex:）会对非字符串对象崩溃。
+- (NSString*)jsLiteral:(id)val {
+    NSString* s = nil;
+    if ([val isKindOfClass:NSString.class]) s = (NSString*)val;
+    else @try { s = [val description]; } @catch (NSException* ex) { s = nil; }
+    if (!s) s = @"";
     NSMutableString* m = [NSMutableString stringWithString:@"\""];
     for (NSUInteger i = 0; i < s.length; i++) {
         unichar c = [s characterAtIndex:i];
@@ -309,12 +315,34 @@ extern const char gH5GG_WKSHIMData[];
     });
 }
 
+// [v17.1 崩溃修复] 旧实现直接把任意 id 丢给 dataWithJSONObject:，
+// 而 NSInvocation 转发 h5gg 方法时返回值可能是自定义对象/非 Foundation 顶层类型，
+// NSJSONSerialization 会直接抛 `Invalid top-level type in JSON write` 异常。
+// 修复：先用 isValidJSONObject 判定，非法/异常一律退化为字符串字面量。
 - (NSString*)jsonString:(id)obj {
     if (!obj) return @"null";
-    NSError* e = nil;
-    NSData* d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&e];
-    if (!d) return [self jsLiteral:[obj description] ?: @""];
-    return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"null";
+    // 只接受 JSON 合法顶层类型（NSString/NSNumber/NSArray/NSDictionary/NSNull）
+    if ([obj isKindOfClass:NSString.class] ||
+        [obj isKindOfClass:NSNumber.class] ||
+        [obj isKindOfClass:NSArray.class] ||
+        [obj isKindOfClass:NSDictionary.class] ||
+        [obj isKindOfClass:NSNull.class]) {
+        NSError* e = nil;
+        NSData* d = nil;
+        @try {
+            d = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&e];
+        } @catch (NSException* ex) {
+            d = nil;
+        }
+        if (d) {
+            NSString* s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+            if (s) return s;
+        }
+    }
+    // 非 JSON 类型 / 序列化失败：安全退化为字符串字面量
+    NSString* desc = nil;
+    @try { desc = [obj description]; } @catch (NSException* ex) { desc = nil; }
+    return [self jsLiteral:desc ?: @""];
 }
 
 #pragma mark - WKNavigationDelegate

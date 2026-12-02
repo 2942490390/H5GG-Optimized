@@ -95,6 +95,11 @@ INCTXT(H5GG_JQUERY_FILE, "jquery.min.js");
 // [v17] WKWebView 页面运行器的 h5gg 兼容桥（独立资源，方便日后更新维护）
 INCTXT(H5GG_WKSHIM, "resources/h5gg-wk-shim.js");
 
+// [v17.1] 1337 事件数据嵌入 dylib 作为最终兜底：LiveContainer/越狱沙盒下
+// deb 安装路径 /usr/lib/H5GG 与 mainBundle 都读不到，外部 JSON 会失效。
+// 嵌入数据保证事件模板永远可用；外部文件仍可覆盖更新。
+INCTXT(H5GG_SKYEVENTS, "resources/SkyEvents.json");
+
 //定义悬浮按钮和悬浮菜单全局变量, 防止被自动释放
 UIWindow* floatWindow=NULL;
 FloatButton* floatBtn=NULL;
