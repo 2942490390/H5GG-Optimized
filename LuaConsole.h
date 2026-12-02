@@ -27,6 +27,8 @@ NSString* H5GGLuaConsoleExec(NSString* code);
 @property (nonatomic, strong) UITextView* outputView;
 @property (nonatomic, strong) UISegmentedControl* modeSwitch;
 @property (nonatomic, strong) UIButton* runBtn;
+@property (nonatomic, strong) UIButton* logBtn;            // [v17.4] 日志显示/隐藏切换（执行按钮左边）
+@property (nonatomic, assign) BOOL showLog;                // [v17.4] 日志区是否显示，默认 NO
 @property (nonatomic, strong) UIButton* clearBtn;          // 清屏（输出）
 @property (nonatomic, strong) UIButton* clearInputBtn;     // [v17] 清空输入框代码
 @property (nonatomic, strong) UIButton* formatBtn;         // [v17] 格式化代码
@@ -63,6 +65,11 @@ static UIWindow* gLuaConsoleWindow = nil;
 
         self.runBtn = [self smallBtn:@"执行 ▶" bg:[H5GGTheme accent]];
         [self.runBtn addTarget:self action:@selector(runCode) forControlEvents:UIControlEventTouchUpInside];
+
+        // [v17.4] 日志按钮：执行按钮左边，点击切换日志区显示/隐藏（默认隐藏）
+        self.showLog = NO;
+        self.logBtn = [self smallBtn:@"日志" bg:[H5GGTheme card2]];
+        [self.logBtn addTarget:self action:@selector(toggleLog) forControlEvents:UIControlEventTouchUpInside];
 
         self.clearBtn = [self smallBtn:@"清屏" bg:[H5GGTheme card2]];
         [self.clearBtn addTarget:self action:@selector(clearOutput) forControlEvents:UIControlEventTouchUpInside];
@@ -119,6 +126,7 @@ static UIWindow* gLuaConsoleWindow = nil;
         self.outputView.layer.cornerRadius = 8;
         self.outputView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
         self.outputView.text = @"";
+        self.outputView.hidden = !self.showLog;   // [v17.4] 日志默认隐藏
         [self addSubview:self.outputView];
 
         if (h5gg && h5gg.luaEngine) {
@@ -162,15 +170,16 @@ static UIWindow* gLuaConsoleWindow = nil;
     CGFloat y = 5;
     CGFloat bh = 23;
 
-    // [v17.3 布局重做]
-    //  第 1 行：标题（左） + 清空输入 / 格式化 / 清屏（右，靠右排）
-    //  第 2 行：液态玻璃 tab「gg.*内嵌 / 宿主Lua」（左） + 执行按钮（同一行右边）
-    //  下面：代码框占大头（约 60%），输出框占剩余（约 40%）。
-    // 目的：执行按钮不再独占一行，把省下的高度全给代码区，空间利用更合理。
+    // [v17.4 布局重做]
+    //  第 1 行：标题（左） + 清空输入 / 格式化 / 清屏（右）
+    //  第 2 行：液态玻璃 tab「gg.*内嵌 / 宿主Lua」（左） + 日志按钮 + 执行按钮（右，同一行）
+    //  内容区：代码区 与 日志区 左右分栏。
+    //    · 日志默认隐藏 → 代码区独占整个宽度（100%）
+    //    · 点日志按钮显示 → 代码区 70%，日志区 30%（右）
+    // 目的：代码区尽可能大且高度铺满剩余空间；日志按需查看，不常驻挤占。
 
     // ---- 第 1 行：标题 + 辅助按钮 ----
     self.titleLabel.frame = CGRectMake(pad + 2, y + 3, 120, 16);
-    // 非嵌入态（独立浮窗）才显示浮窗/关闭按钮，贴在标题行最右
     if (!self.embedded) {
         self.closeBtn.frame = CGRectMake(w - pad - 24, y, 24, bh);
         self.fullBtn.frame  = CGRectMake(w - pad - 24 - 4 - 40, y, 40, bh);
@@ -178,29 +187,43 @@ static UIWindow* gLuaConsoleWindow = nil;
         self.closeBtn.frame = CGRectZero;
         self.fullBtn.frame  = CGRectZero;
     }
-    // 清屏 / 格式化 / 清空输入，从右往左排在浮窗/关闭左侧
     CGFloat ax = (self.embedded ? w - pad : w - pad - 24 - 4 - 40 - 4);
     self.clearBtn.frame      = CGRectMake(ax - 44, y, 44, bh);
     self.formatBtn.frame     = CGRectMake(ax - 44 - 4 - 48, y, 48, bh);
     self.clearInputBtn.frame = CGRectMake(ax - 44 - 4 - 48 - 4 - 60, y, 60, bh);
     y += bh + 4;
 
-    // ---- 第 2 行：tab（左） + 执行（右，与 tab 同一行） ----
-    CGFloat tabW = MIN(220, MAX(140, w - 2*pad - 70));
+    // ---- 第 2 行：tab（左） + 日志按钮 + 执行按钮（右，同一行） ----
+    // 右侧预留：执行 64 + 日志 44 + 间距；tab 用剩余宽度（下限 130）
+    CGFloat rightW = 64 + 4 + 44;
+    CGFloat tabW = MIN(200, MAX(130, w - 2*pad - rightW - 8));
     self.modeSwitch.frame = CGRectMake(pad, y, tabW, 24);
     self.runBtn.frame = CGRectMake(w - pad - 64, y, 64, 24);
+    self.logBtn.frame = CGRectMake(w - pad - 64 - 4 - 44, y, 44, 24);
     y += 24 + 5;
 
-    // ---- 代码框（加大） + 输出框 ----
-    CGFloat rest = MAX(90, h - y - pad);
-    CGFloat gap = 5;
-    // 代码区占 60%，输出区占 40%；两端都设下限保证可用
-    CGFloat codeH = MAX(110, rest * 0.60);
-    CGFloat outH  = rest - codeH - gap;
-    if (outH < 46) { outH = 46; codeH = MAX(90, rest - outH - gap); }
-    self.codeView.frame = CGRectMake(pad, y, w - 2*pad, codeH);
-    y += codeH + gap;
-    self.outputView.frame = CGRectMake(pad, y, w - 2*pad, MAX(40, outH));
+    // ---- 内容区：代码区 / 日志区 左右分栏（高度铺满剩余） ----
+    CGFloat ch = MAX(90, h - y - pad);
+    CGFloat gap = 6;
+    if (self.showLog) {
+        CGFloat logW = MAX(90, (w - 2*pad) * 0.30);
+        CGFloat codeW = w - 2*pad - logW - gap;
+        self.codeView.frame = CGRectMake(pad, y, codeW, ch);
+        self.outputView.frame = CGRectMake(pad + codeW + gap, y, logW, ch);
+    } else {
+        self.codeView.frame = CGRectMake(pad, y, w - 2*pad, ch);
+        self.outputView.frame = CGRectZero;
+    }
+}
+
+// [v17.4] 日志显示/隐藏切换：按钮高亮反馈，日志区 30% 右栏
+- (void)toggleLog {
+    self.showLog = !self.showLog;
+    self.outputView.hidden = !self.showLog;
+    UIColor* bg = self.showLog ? [H5GGTheme accent] : [H5GGTheme card2];
+    self.logBtn.backgroundColor = bg;
+    [self.logBtn setTitleColor:H5GGAdaptiveText(bg) forState:UIControlStateNormal];
+    [self setNeedsLayout];
 }
 
 - (void)appendLine:(NSString*)line isError:(BOOL)isError

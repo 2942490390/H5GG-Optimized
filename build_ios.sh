@@ -77,17 +77,17 @@ cp "$ROOT/resources/SkyEvents.json" "$DEBDIR/usr/lib/H5GG/SkyEvents.json"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 17.3.0-studio
+Version: 17.4.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v17.3 Studio - UI/UX: (1) header subtitle no longer hardcodes Goba/Sky version - neutral 'H5GG Studio - ggLua/Host Lua bridge'. (2) Script page rebuilt: JS-Script/H5-Home are now segmented tabs (like console gg/Host Lua) - user picks mode then taps Open; no hardcoded github URL or baked JS; inputs persisted. (3) HTML runtime view uses fixed dark browser background (never white, ignores system light mode) plus forced CSS on documentStart and didFinish. (4) Lua Console: code area enlarged to 60%, execute button moved onto the same row as the gg/Host-Lua segmented tab. v17.2: event params (incbin NUL), h5gg object (real JSContext), white bg, return-via-longpress fixes. v16: exact Sky 0.16.8 no-hook direct chain. v15: auto-bootstrap & crash fixes.
+Description: H5GG v17.4 Studio - (1) Lua Console code/log split left-right, log 30% hidden by default, Log button next to Execute toggles it. (2) Script page: only JS-Script/H5-Page two tabs, restored Load-Local-File button (pickScriptFile+readTextFile loads .js/.html), code editor matches console font. (3) HTML runtime: floating window becomes the pure webpage itself - all OC subviews hidden, no dark/white container, no forced CSS, webpage renders as-is (long-press ball to return). v17.3: debrand header, script tabs, console layout. v17.2: event params/h5gg object fixes. v16: Sky 0.16.8 direct chain. v15: auto-bootstrap.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.3.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.4.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.3.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.4.0-studio_iphoneos-arm.deb"

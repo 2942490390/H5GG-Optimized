@@ -886,23 +886,27 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // 4. 脚本 IDE（内嵌自研 H5 页面）
 // ===========================================================================
 @interface H5GGScriptVC : H5GGPageVC <UITextViewDelegate>
-@property (nonatomic, strong) UISegmentedControl* modeTab;   // 在线网址 / JS脚本 / H5主页
-@property (nonatomic, strong) UITextField* urlField;          // 网址 / H5主页 地址
-@property (nonatomic, strong) UITextView* codeView;           // JS脚本代码编辑区
-@property (nonatomic, strong) UIButton* openBtn;              // 右侧「打开」按钮
+@property (nonatomic, strong) UISegmentedControl* modeTab;   // [v17.4] 仅两个：JS脚本 / H5页面
+@property (nonatomic, strong) UITextView* codeView;           // [v17.4] 代码编辑区（JS 或 HTML），与控制台同字号
+@property (nonatomic, strong) UIButton* openBtn;              // 右侧「打开」按钮（运行代码）
+@property (nonatomic, strong) UIButton* loadFileBtn;          // [v17.4] 加载本地 html/js 文件
 @end
 @implementation H5GGScriptVC
 
-// [v17.3] 不再写死 github 链接 / 写死 JS 代码。
-// 三种模式由用户通过 tab 自行选择，内容全部由用户输入；主页地址与 JS 代码持久化到 NSUserDefaults。
-static NSString* const kH5GGHomeURLKey  = @"h5gg.script.homeURL";
-static NSString* const kH5GGJSCodeKey   = @"h5gg.script.jsCode";
+// [v17.4] 脚本页重做：
+//  · 只保留两个 tab：JS脚本 / H5页面
+//  · 代码编辑区（UITextView）与控制台代码区同字号、铺满剩余空间
+//  · 恢复「加载本地文件」功能：调用 h5gg.pickScriptFile 选 .js/.html，
+//    readTextFile 读出内容填入代码区，再按后缀自动切到对应 tab。
+//  · 不写死任何链接/代码，用户内容持久化到 NSUserDefaults。
+static NSString* const kH5GGJSCodeKey    = @"h5gg.script.jsCode";
+static NSString* const kH5GGHtmlCodeKey  = @"h5gg.script.htmlCode";
 
 - (NSInteger)currentMode { return self.modeTab ? self.modeTab.selectedSegmentIndex : 0; }
 
 - (void)buildContent {
-    // [v17.3] 液态玻璃 tab（与控制台「gg.*内嵌 / 宿主Lua」同款胶囊样式）
-    self.modeTab = [[UISegmentedControl alloc] initWithItems:@[@"在线网址", @"JS脚本", @"H5主页"]];
+    // 液态玻璃 tab（与控制台同款胶囊样式）—— 仅 JS脚本 / H5页面
+    self.modeTab = [[UISegmentedControl alloc] initWithItems:@[@"JS脚本", @"H5页面"]];
     self.modeTab.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
         self.modeTab.selectedSegmentTintColor = [H5GGTheme accent];
@@ -916,23 +920,21 @@ static NSString* const kH5GGJSCodeKey   = @"h5gg.script.jsCode";
     [self.modeTab addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scroll addSubview:self.modeTab];
 
-    // 右侧「打开」按钮
+    // 右侧「打开」按钮（运行代码）
     self.openBtn = H5GGBtn(@"打开", [H5GGTheme accent], 26);
     [self.openBtn addTarget:self action:@selector(runAction:) forControlEvents:UIControlEventTouchUpInside];
     [self.scroll addSubview:self.openBtn];
 
-    // 网址 / H5主页 单行输入框
-    self.urlField = H5GGFld(@"输入网址：https://... （H5主页模式填你的主页地址）", 30);
-    self.urlField.keyboardType = UIKeyboardTypeURL;
-    self.urlField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.urlField.autocorrectionType = UITextAutocorrectionTypeNo;
-    [self.scroll addSubview:self.urlField];
+    // [v17.4] 加载本地文件按钮（tab 行，打开按钮左边）
+    self.loadFileBtn = H5GGBtn(@"加载本地文件", [H5GGTheme card2], 26);
+    [self.loadFileBtn addTarget:self action:@selector(loadLocalFile:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.loadFileBtn];
 
-    // JS脚本多行代码编辑区
+    // [v17.4] 代码编辑区：与控制台代码区完全一致的字号/内边距/配色
     self.codeView = [[UITextView alloc] init];
     self.codeView.backgroundColor = [H5GGTheme card];
     self.codeView.textColor = [H5GGTheme text];
-    self.codeView.font = [H5GGTheme mono:11 bold:NO];
+    self.codeView.font = [H5GGTheme mono:11 bold:NO];   // 与 LuaConsole.codeView 一致
     self.codeView.layer.cornerRadius = 8;
     self.codeView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
     self.codeView.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -941,52 +943,72 @@ static NSString* const kH5GGJSCodeKey   = @"h5gg.script.jsCode";
     self.codeView.delegate = self;
     [self.scroll addSubview:self.codeView];
 
-    // 恢复上次输入（不写死任何默认值）
+    // 恢复上次输入（按当前 tab）—— 不写死任何默认值
     NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
-    self.urlField.text = [ud stringForKey:kH5GGHomeURLKey] ?: @"";
-    self.codeView.text = [ud stringForKey:kH5GGJSCodeKey] ?: @"";
-    [self applyModeVisibility];
-}
-
-- (void)applyModeVisibility {
-    NSInteger mode = [self currentMode];
-    BOOL js = (mode == 1);
-    self.urlField.hidden = js;
-    self.codeView.hidden = !js;
-    if (mode == 0) self.urlField.placeholder = @"输入网址：https://...";
-    else if (mode == 2) self.urlField.placeholder = @"输入你的 H5 主页地址：https://...";
-    [self.view setNeedsLayout];
+    self.codeView.text = [self currentMode] == 0
+        ? ([ud stringForKey:kH5GGJSCodeKey] ?: @"")
+        : ([ud stringForKey:kH5GGHtmlCodeKey] ?: @"");
 }
 
 - (void)modeChanged:(UISegmentedControl*)seg {
-    [self applyModeVisibility];
-    [self layoutContent];
+    // 切换前保存当前 tab 的代码，切换后载入目标 tab 的代码
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+    if ([self currentMode] == [seg selectedSegmentIndex]) return;
+    if ([self currentMode] == 0) [ud setObject:self.codeView.text ?: @"" forKey:kH5GGJSCodeKey];
+    else [ud setObject:self.codeView.text ?: @"" forKey:kH5GGHtmlCodeKey];
+    self.codeView.text = [seg selectedSegmentIndex] == 0
+        ? ([ud stringForKey:kH5GGJSCodeKey] ?: @"")
+        : ([ud stringForKey:kH5GGHtmlCodeKey] ?: @"");
+}
+
+// [v17.4] 恢复本地文件加载：系统文件选择器选 .js / .html，读出内容填进代码区
+- (void)loadLocalFile:(UIButton*)b {
+    if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
+    [self.view endEditing:YES];
+    NSArray* types = @[@"public.source-code", @"public.html", @"public.plain-text", @"public.data"];
+    __weak H5GGScriptVC* weakSelf = self;
+    // h5gg.pickScriptFile 用 JSValue 回调；这里通过 TopShow 原生文件选择器直接取路径，
+    // 避免依赖 WebThread 的 JSContext。回调在主线程，安全更新 UI。
+    [TopShow filePicker:types callback:^(NSString* path) {
+        H5GGScriptVC* self = weakSelf;
+        if (!self || !path.length) return;
+        NSString* txt = [h5gg readTextFile:path] ?: @"";
+        if (!txt.length) { [H5GGNativeToast show:@"文件为空或读取失败"]; return; }
+        BOOL isHTML = [path.lowercaseString hasSuffix:@".html"] || [path.lowercaseString hasSuffix:@".htm"];
+        H5GGOnMain(^{
+            NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+            NSInteger target = isHTML ? 1 : 0;
+            // 保存当前 tab，再切到文件对应的 tab 并填入内容
+            if ([self currentMode] == 0) [ud setObject:self.codeView.text ?: @"" forKey:kH5GGJSCodeKey];
+            else [ud setObject:self.codeView.text ?: @"" forKey:kH5GGHtmlCodeKey];
+            [self.modeTab setSelectedSegmentIndex:target];
+            self.codeView.text = txt;
+            [ud setObject:txt forKey:(target == 0 ? kH5GGJSCodeKey : kH5GGHtmlCodeKey)];
+            [self.view setNeedsLayout];
+            [H5GGNativeToast show:(isHTML ? @"已载入 HTML，点「打开」运行" : @"已载入 JS，点「打开」运行")];
+        });
+    }];
 }
 
 - (void)runAction:(UIButton*)b {
     if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
     [self.view endEditing:YES];
     NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
-    NSInteger mode = [self currentMode];
-    if (mode == 1) {                 // JS脚本：运行用户自己输入的代码
-        NSString* code = [self.codeView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (!code.length) { [H5GGNativeToast show:@"请先输入 JS 代码"]; return; }
+    NSString* code = [self.codeView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!code.length) { [H5GGNativeToast show:@"请先输入代码或加载本地文件"]; return; }
+    if ([self currentMode] == 0) {           // JS脚本
         [ud setObject:self.codeView.text forKey:kH5GGJSCodeKey];
         [h5gg openJS:code title:@"JS脚本"];
         [H5GGNativeToast show:@"已运行 JS（长按悬浮球切回）"];
-    } else {                          // 在线网址 / H5主页
-        NSString* u = [self.urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (!u.length) { [H5GGNativeToast show:mode == 2 ? @"请先输入 H5 主页地址" : @"请先输入网址"]; return; }
-        if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"] && ![u hasPrefix:@"file://"])
-            u = [@"https://" stringByAppendingString:u];
-        [ud setObject:self.urlField.text forKey:kH5GGHomeURLKey];
-        [h5gg openURL:u title:(mode == 2 ? @"H5主页" : u)];
-        [H5GGNativeToast show:@"已在浏览器视图打开（长按悬浮球切回）"];
+    } else {                                  // H5页面
+        [ud setObject:self.codeView.text forKey:kH5GGHtmlCodeKey];
+        [h5gg openHTML:code title:@"H5页面"];
+        [H5GGNativeToast show:@"已打开 H5 页面（长按悬浮球切回）"];
     }
 }
 
 - (BOOL)textView:(UITextView*)tv shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text {
-    return YES;   // 保留换行，JS 代码多行
+    return YES;   // 保留换行
 }
 
 - (void)layoutContent {
@@ -995,15 +1017,16 @@ static NSString* const kH5GGJSCodeKey   = @"h5gg.script.jsCode";
     CGFloat pad = 8, gap = 6;
     CGFloat top = 6, tabH = 28;
 
-    // 第 1 行：液态玻璃 tab（左） + 打开按钮（右，同一行）
-    CGFloat btnW = 62;
-    CGFloat tabW = MAX(120, w - 2*pad - btnW - gap);
+    // 第 1 行：tab（左） + 加载本地文件 + 打开（右，同一行）
+    CGFloat openW = 56, loadW = 78;
+    CGFloat tabW = MAX(120, w - 2*pad - openW - loadW - 2*gap);
     self.modeTab.frame = CGRectMake(pad, top, tabW, tabH);
-    self.openBtn.frame = CGRectMake(w - pad - btnW, top, btnW, tabH);
+    self.openBtn.frame = CGRectMake(w - pad - openW, top, openW, tabH);
+    self.loadFileBtn.frame = CGRectMake(w - pad - openW - gap - loadW, top, loadW, tabH);
 
+    // 代码编辑区：铺满剩余空间（与控制台代码区同字号）
     CGFloat bodyTop = top + tabH + gap;
     CGFloat bodyH = MAX(80, h - bodyTop - reserve - 6);
-    self.urlField.frame = CGRectMake(pad, bodyTop, w - 2*pad, 30);
     self.codeView.frame = CGRectMake(pad, bodyTop, w - 2*pad, bodyH);
     self.scroll.contentSize = CGSizeMake(w, bodyTop + bodyH + 8);
 }

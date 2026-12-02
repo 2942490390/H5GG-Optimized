@@ -34,6 +34,7 @@ extern const char gH5GG_WKSHIMData[];
 
 @property (nonatomic, strong) WKWebView* webView;
 @property (nonatomic, strong) UIView* container;
+@property (nonatomic, strong) NSArray<UIView*>* hiddenPanelSubviews;  // [v17.4] 运行时隐藏的 OC 子视图（关闭时恢复）
 @property (nonatomic, strong) UIButton* backBtn;
 @property (nonatomic, assign, readonly, getter=isActive) BOOL active;
 @property (nonatomic, copy) NSString* pendingJS;
@@ -100,21 +101,38 @@ extern const char gH5GG_WKSHIMData[];
     H5GGOnMain(^{ [self _run:c type:2 title:t]; });
 }
 
-#pragma mark - 容器（在悬浮面板内，不全屏、不隐藏悬浮球）
+#pragma mark - 容器（悬浮窗本身变成网页：铺满 panel、隐藏所有 OC UI）
+// [v17.4 核心重写] 用户反复强调：运行 HTML 后「悬浮窗自动切换为 WebView 界面，
+// 不要黑边、不要任何 OC 的 UI 界面；此时已经是 webview 界面；靠长按悬浮球切回」。
+// 做法：
+//  1) 把 gNativePanel 里所有 OC 子视图（极光/顶栏/tabBar/各页面）暂时隐藏，
+//     让悬浮窗里只剩 webView —— 视觉上悬浮窗本身就是网页，没有任何 H5GG 控件。
+//  2) 不再加深色 container 底、不再注入强制深色 CSS —— 那正是"浅紫主页四周黑边"的元凶。
+//     网页长什么样就是什么样（含它自己的渐变背景），OC 不涂任何底色。
+//  3) webView 铺满整个 panel（含圆角），opaque=NO，边界就是悬浮窗边界，无黑边。
+//  4) 长按悬浮球 → close → 恢复被隐藏的 OC 子视图。
 - (void)ensureContainer {
     if (![NSThread isMainThread]) return;
     UIView* host = gNativePanel;
     if (!host) return;   // 原生面板尚未创建，静默失败（不会崩）
     if (self.container && self.container.superview == host) return;
 
+    // [v17.4] 隐藏 panel 里除 container 外的所有 OC 子视图，只留网页
+    if (!self.hiddenPanelSubviews) {
+        NSMutableArray* hidden = [NSMutableArray array];
+        for (UIView* v in host.subviews) {
+            if (v == self.container) continue;
+            if (!v.hidden) { v.hidden = YES; [hidden addObject:v]; }
+        }
+        self.hiddenPanelSubviews = hidden;
+    }
+
     if (!self.container) {
         self.container = [[UIView alloc] initWithFrame:host.bounds];
-        // [v17.3] 固定深色浏览器底，绝不出现白色（不跟随系统浅色主题）
-        self.container.backgroundColor = [UIColor colorWithRed:0.055 green:0.067 blue:0.090 alpha:1.0];
+        // [v17.4] 透明底：不涂深色、不涂白色，网页自身背景即为悬浮窗背景
+        self.container.backgroundColor = [UIColor clearColor];
         self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.container.clipsToBounds = YES;
-        // [v17.2] 不再放「‹ 返回 H5GG」按钮 —— 用户明确要求：运行后保留 WebView 页面，
-        // 返回/切换一律靠长按悬浮球（FloatButton 发 H5GGRunnerShouldClose 通知）。
     }
     self.container.frame = host.bounds;
     [host addSubview:self.container];
@@ -123,7 +141,7 @@ extern const char gH5GG_WKSHIMData[];
         WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
         cfg.allowsInlineMediaPlayback = YES;
         if (@available(iOS 10.0, *)) cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-        // 注入 shim（documentStart）
+        // 注入 shim（documentStart）—— 只注入 API 兼容层，不注入任何背景色 CSS
         WKUserContentController* ucc = [[WKUserContentController alloc] init];
         [ucc addScriptMessageHandler:self name:@"h5ggBridge"];
         const char* shim = gH5GG_WKSHIMData ? gH5GG_WKSHIMData : "";
@@ -131,36 +149,19 @@ extern const char gH5GG_WKSHIMData[];
         WKUserScript* us = [[WKUserScript alloc] initWithSource:shimSrc
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
         [ucc addUserScript:us];
-
-        // [v17.3] 消除白色背景：运行 HTML 后的浏览器视图始终用固定深色底，
-        // 不跟随系统浅色主题（浅色下 [H5GGTheme bg] 是 #F2F4F8 白，用户明确不要白色）。
-        // 网页自带白底会盖住 webView.backgroundColor，故用 !important 强制覆盖。
-        NSString* bgHex = @"#0E1117";   // 固定深色浏览器底
-        NSString* fgHex = @"#E6EBF7";   // 固定浅色文字
-        NSString* css = [NSString stringWithFormat:
-            @"(function(){try{var s=document.createElement('style');"
-            "s.setAttribute('data-h5gg-theme','1');"
-            "s.textContent='html,body{background:%@ !important;color:%@ !important;"
-            "background-image:none !important}';"
-            "(document.head||document.documentElement).appendChild(s);}catch(e){}})();",
-            bgHex, fgHex];
-        WKUserScript* cssScript = [[WKUserScript alloc] initWithSource:css
-            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
-        [ucc addUserScript:cssScript];
         cfg.userContentController = ucc;
 
         self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
         self.webView.navigationDelegate = self;
         self.webView.UIDelegate = self;
-        self.webView.backgroundColor = [UIColor colorWithRed:0.055 green:0.067 blue:0.090 alpha:1.0];
-        self.webView.opaque = YES;
+        // [v17.4] 透明底：网页自己绘制背景，OC 不再强行涂色（消除黑边/白边）
+        self.webView.backgroundColor = [UIColor clearColor];
+        self.webView.opaque = NO;
         self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         if (@available(iOS 11.0, *)) self.webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     }
     [self.container insertSubview:self.webView atIndex:0];
     self.webView.frame = self.container.bounds;
-    // [v17.2] 无返回按钮：切换统一靠长按悬浮球
-    // 不隐藏悬浮球、不新增全屏 window —— 宿主游戏始终可见可点
 }
 
 // [v17.2] UIColor → #RRGGBB（注入 CSS 用）
@@ -177,7 +178,7 @@ extern const char gH5GG_WKSHIMData[];
     NSString* shell = [NSString stringWithFormat:
         @"<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<style>html,body{margin:0;background:transparent;color:#E6EBF7;font:12px ui-monospace,Menlo,monospace}"
+        "<style>html,body{margin:0;background:#12161f;color:#E6EBF7;font:12px ui-monospace,Menlo,monospace}"
         "#o{padding:8px;white-space:pre-wrap}</style></head><body><div id='o'></div>"
         "<script>var O=document.getElementById('o');function w(s){var d=document.createElement('div');d.textContent=s;O.appendChild(d);}"
         "console.log=function(){w('› '+[].slice.call(arguments).join(' '))};console.error=function(){w('✗ '+[].slice.call(arguments).join(' '))};"
@@ -443,27 +444,8 @@ extern const char gH5GG_WKSHIMData[];
 
 #pragma mark - WKNavigationDelegate
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
-    // [v17.3] 网页加载完成后再次强制注入主题背景：documentStart 时 body 可能尚不存在，
-    // 或页面脚本在加载过程中改写了 body 样式。didFinish 时 DOM 完整，直接设置
-    // documentElement/body 的行内样式（!important）+ 追加 <style> 兜底，彻底消除白底。
-    NSString* bgHex = @"#0E1117";   // 与容器一致，固定深色
-    NSString* fgHex = @"#E6EBF7";
-    NSString* js = [NSString stringWithFormat:
-        @"(function(){try{var c='%@',f='%@';"
-        "var de=document.documentElement,b=document.body;"
-        "if(de){de.style.setProperty('background',c,'important');"
-        "de.style.setProperty('background-color',c,'important');"
-        "de.style.setProperty('color',f,'important');}"
-        "if(b){b.style.setProperty('background',c,'important');"
-        "b.style.setProperty('background-color',c,'important');"
-        "b.style.setProperty('color',f,'important');}"
-        "var s=document.getElementById('__h5gg_theme_style');"
-        "if(!s){s=document.createElement('style');s.id='__h5gg_theme_style';"
-        "(document.head||de).appendChild(s);}"
-        "s.textContent='html,body{background:'+c+'!important;background-color:'+c+'!important;"
-        "color:'+f+'!important;background-image:none!important}';"
-        "}catch(e){}})();", bgHex, fgHex];
-    [webView evaluateJavaScript:js completionHandler:nil];
+    // [v17.4] 不再注入任何背景色 CSS。用户要求悬浮窗就是网页本身，
+    // 浅紫渐变等网页自带背景必须原样显示；OC 强行涂色正是"黑边"根源。
 }
 
 #pragma mark - 执行 / 关闭
@@ -489,6 +471,9 @@ extern const char gH5GG_WKSHIMData[];
     [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"h5ggBridge"];
     [self.webView loadHTMLString:@"<html><body></body></html>" baseURL:nil];
     [self.container removeFromSuperview];
+    // [v17.4] 恢复运行时隐藏的 OC 子视图（顶栏/tabBar/页面/极光）—— 长按悬浮球切回原生 UI
+    for (UIView* v in self.hiddenPanelSubviews) v.hidden = NO;
+    self.hiddenPanelSubviews = nil;
     // 不恢复/隐藏悬浮球 —— 本来就一直可见
     self.closing = NO;
 }
