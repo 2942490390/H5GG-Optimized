@@ -77,17 +77,17 @@ cp "$ROOT/resources/SkyEvents.json" "$DEBDIR/usr/lib/H5GG/SkyEvents.json"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 17.5.0-studio
+Version: 0.0.1
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v17.5 Studio - (1) HTML runtime now shows ONLY the webpage: the native panel's own white/dark background and border (the real 'second UI layer') are cleared while running and restored on exit; old UIWebView hidden too. (2) Script page restored online-URL input + Run-Link button alongside JS/H5 two tabs, local-file load and Open. (3) Pointer-scan offsets changed to 0x400/0x1000/0x2000/0x4000. (4) Pointer-chain copy format rebuilt as module+base-offset + per-level pointer chain (level count = current depth). (5) S/M/L/X buttons enlarged to 26pt true circles with bigger fonts. v17.4: console split / local-file / de-black. v17.3: debrand/tabs. v17.2: event params/h5gg object. v16: Sky 0.16.8 direct chain. v15: auto-bootstrap.
+Description: H5GG 0.0.1 - (1) Dark mode: pointer-chain list uses opaque card rows + labelColor so text stays legible in dark mode. (2) Pointer chain: "depth" renamed to chain length (actual hops, constrained by outermost slot landing in a module); status bar shows scan depth; copy format is pure address chain "Module+0xBaseOff+0xOff1+0xOff2..." with level count following the selected depth. (3) Touch pass-through: full-screen root container no longer swallows touches outside the panel, so the host game stays tappable while a webpage runs. (4) Pointer offsets 0x400/0x1000/0x2000/0x4000; S/M/L/X large circles; console split; JS/H5 script tabs; online link + local file; Sky 0.16.8 direct Lua chain; full auto-bootstrap.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_17.5.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_17.5.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb"

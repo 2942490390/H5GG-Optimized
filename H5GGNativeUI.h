@@ -1753,7 +1753,7 @@ static NSString* const kH5GGUrlKey       = @"h5gg.script.url";   // [v17.5] 在�
         case 0: [H5GGWindowManager reset]; self.scaleSlider.value = 94; self.scaleLabel.text = @"94%"; self.fullSwitch.on = NO; break;
         case 1: showFloatWindow(YES); break;
         case 2: showFloatWindow(NO); break;
-        case 3: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION] title:@"关于"]; break;
+        case 3: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION_STR] title:@"关于"]; break;
     }
 }
 

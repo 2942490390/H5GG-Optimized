@@ -28,6 +28,22 @@ examples-h5frida/**/*.deb
 # 本地备份
 .backup_v8/
 
+# [0.0.1 仓库清理] 历史构建产物不入库（每次构建会生成新版本，旧 deb/tipa 属冗余）
+build/*.deb
+build/*.tipa
+build/H5GG.dylib
+# 例外：仅保留当前唯一发布版本 0.0.1 的 deb/tipa 成品供下载
+!build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb
+!build/TrollStore_H5GG_0.0.1.tipa
+packages/*.deb
+globalview/packages/*.deb
+appstand/packages/*.deb
+appstand/packages/*.tipa
+
+# [0.0.1] 文档截图/预览图（无代码引用，纯冗余，17M+）
+pictures/
+docs-preview-*.png
+
 # 构建中间产物（不入库）
 build/objects/
 build/deb/

@@ -143,6 +143,22 @@ extern UIView* gNativePanel;
         UIView *childV = self.subviews[i];
         // 把当前坐标系上的点转换成子控件坐标系上的点.
         CGPoint childP = [self convertPoint:point toView:childV];
+
+        // [0.0.1 触摸穿透修复] rootVC.view 是全屏透明容器，UIKit 默认在其 bounds 内
+        // 任意点都命中它自己，导致本 window 吞掉整块屏幕的触摸 —— 运行网页后宿主
+        // 游戏"除 webview 外其他区域点不动"的根因即在于此。
+        // 对根容器只判断其【可见子视图】（面板 / WKWebView 容器），容器自身不算命中：
+        // 面板内照常交互，面板外的 hitTest 返回 nil，触摸自然穿透到下层宿主 window。
+        if (childV == self.rootViewController.view) {
+            for (UIView* sub in childV.subviews) {
+                if (sub.hidden || sub.alpha <= 0.01 || !sub.userInteractionEnabled) continue;
+                CGPoint subP = [childV convertPoint:childP toView:sub];
+                UIView* fit = [sub hitTest:subP withEvent:event];
+                if (fit) return YES;
+            }
+            continue;
+        }
+
         UIView *fitView = [childV hitTest:childP withEvent:event];
         if(fitView) {
             //NSLog(@"FloatWindow pointInside=%@", fitView);

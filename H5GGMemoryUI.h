@@ -1220,8 +1220,11 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
         ss.progress.progress = 1.0;
         ss.chains = chains ?: @[];
         [ss.table reloadData];
+        // [0.0.1] 明确区分：扫描深度=用户选的上限；链长=该链实际回溯到的指针层数。
+        // 链长受"最外层指针须落在模块静态区"约束，故常小于扫描深度。
         ss.statusLabel.text = error.length ? error
-            : [NSString stringWithFormat:@"找到 %lu 条静态基址链（点击查看 / 长按复制）", (unsigned long)ss.chains.count];
+            : [NSString stringWithFormat:@"扫描 %d 层 · 找到 %lu 条静态链（链长≤扫描层，点击查看 / 长按复制）",
+               ss.depth, (unsigned long)ss.chains.count];
     }];
 }
 
@@ -1234,12 +1237,15 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
         cell.backgroundColor = [UIColor clearColor];
-        cell.contentView.backgroundColor = [H5GGTheme row];
+        // [0.0.1] 深色模式对比度修复：row 是半透明 systemFill，叠加后 detail(secondaryLabel)
+        // 在深色下与底色接近、看不清。改用不透明 card 做行底，labelColor 做文字 —— 系统
+        // 深浅色自动解析：深色=白字/深灰底，浅色=黑字/白底，对比度始终最高。
+        cell.contentView.backgroundColor = [H5GGTheme card];
         cell.contentView.layer.cornerRadius = 8;
         cell.textLabel.font = [H5GGTheme mono:10.5 bold:YES];
-        cell.detailTextLabel.font = [H5GGTheme mono:9 bold:NO];
+        cell.detailTextLabel.font = [H5GGTheme mono:9.5 bold:NO];
         cell.textLabel.textColor = [H5GGTheme text];
-        cell.detailTextLabel.textColor = [H5GGTheme text2];
+        cell.detailTextLabel.textColor = [H5GGTheme text];   // 不再用 text2（深色下偏灰难辨）
         cell.detailTextLabel.numberOfLines = 2;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
@@ -1251,7 +1257,9 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
     NSString* modBase = [c[@"moduleBase"] description] ?: @"0x0";
     NSString* modOff  = [c[@"moduleOffset"] description] ?: @"0x0";
     cell.textLabel.text = [NSString stringWithFormat:@"%@   基址 %@", modName, modBase];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"+%@   深度 %@   槽位 0x%llX\n%@",
+    // [0.0.1] 「深度」是这条链实际回溯到的指针层数（hops 数），受"最外层须落在模块静态区"
+    // 约束；顶部选的 N 是扫描层数上限，两者不是一回事。改称「链长 N 层」消除歧义。
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"+%@   链长 %@ 层   槽位 0x%llX\n%@",
                                  modOff, c[@"depth"] ?: @0, baseAddr, c[@"text"] ?: @""];
     return cell;
 }
@@ -1276,31 +1284,22 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
     if (!ip || ip.row >= (NSInteger)self.chains.count) return;
     NSDictionary* c = self.chains[ip.row];
 
-    // [v17.5] 按用户要求重做复制格式：
-    //   模块名称 + 基址偏移 + 1层指针 + 2层指针 + 3层指针 + 4层指针
-    //   层数取决于用户当前选择的深度数字（self.depth，取与实际 hops 的较小值）。
-    // 每条 hop 记录 {where: 指针槽地址, offset: 相对上一层偏移}。
+    // [0.0.1] 纯地址链格式（用户明确要求：不要中文、不要 @ 地址、不要"基址"字样）：
+    //   模块名 + 基址偏移 + 每层偏移（用 + 连接）
+    //   例：Sky-iOS-Gold+0x48CB7F0+0x20+0x80
+    //   - 层数取 MIN(用户选择的扫描深度, 该链实际层数)，层级随选择变化。
+    //   - hops[i] 即显示时的「(i+1)层指针」，按 i 正序拼接其 offset。
     NSString* modName = ([c[@"module"] description] ?: @"?").lastPathComponent ?: @"?";
-    NSString* modBase = [c[@"moduleBase"] description] ?: @"0x0";
-    NSString* modOff  = [c[@"moduleOffset"] description] ?: @"0x0";
+    NSString* modOff  = [c[@"moduleOffset"] description] ?: @"0x0";  // 形如 0x48CB7F0
 
-    NSMutableString* text = [NSMutableString string];
-    // 第一段：模块名称 + 基址偏移
-    [text appendFormat:@"%@  %@+%@", modName, modBase, modOff];
-
+    NSMutableString* text = [NSMutableString stringWithFormat:@"%@+%@", modName, modOff];
     NSArray* hops = [c[@"hops"] isKindOfClass:NSArray.class] ? c[@"hops"] : @[];
     NSInteger level = MIN((NSInteger)self.depth, (NSInteger)hops.count);
     if (level < 1) level = (NSInteger)hops.count;
-    for (NSInteger i = 0; i < level; i++) {
-        NSDictionary* h = hops[i];
-        UInt64 where = [h[@"where"] unsignedLongLongValue];
-        long long off = [h[@"offset"] longLongValue];
-        [text appendFormat:@"\n%ld层指针  +0x%llX @ 0x%llX",
-            (long)(i + 1), (unsigned long long)(off < 0 ? 0 : off), where];
+    for (NSInteger i = 0; i < level; i++) {       // 1层→2层→3层→4层
+        long long off = [hops[i][@"offset"] longLongValue];
+        [text appendFormat:@"+0x%llX", (unsigned long long)(off < 0 ? 0 : off)];
     }
-    // 末段：最终命中的静态基址（指针链落点）
-    UInt64 base = [c[@"base"] unsignedLongLongValue];
-    [text appendFormat:@"\n基址  0x%llX", base];
 
     UIPasteboard.generalPasteboard.string = text;
     [H5GGNativeToast show:@"指针链已复制"];
