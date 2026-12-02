@@ -10,6 +10,8 @@
 
 // 新版原生 UI 面板是否已安装：安装后不再隐藏 rootVC.view（其内容即为我们自己的 UI）
 extern UIView* gNativePanel;
+// [0.0.1 穿透修复] 悬浮球引用，供 FloatWindow 做纯几何命中判定
+extern UIView* gH5GGFloatBtnView;
 
 @interface AppWinController : UIViewController
 @property UIViewController* bindVC;
@@ -140,41 +142,52 @@ extern UIView* gNativePanel;
     //NSLog(@"touchtest floatwin pointInside=%@, %@", NSStringFromCGPoint(point), event);
 
     // ============================================================================
-    // [0.0.1 最终修复] 确定性几何穿透 —— 不依赖任何易变状态开关
+    // [0.0.1 真正根因修复] 纯几何命中 —— 绝不遍历/命中任何全屏容器
     //
-    // 根因：floatWindow 是【全屏】UIWindow，它的 rootViewController.view 也是全屏
-    // 透明容器。之前依赖 gH5GGWKActive/gH5GGWKPassthrough 状态做判断，一旦状态
-    // 不对（例如点悬浮球把状态切成"网页交互"），全屏 rootVC.view 就会吞掉整屏触摸，
-    // 导致宿主游戏点击/滑动全部失效，只能隐藏悬浮界面才能操作。
+    // 为什么之前三版都失败：
+    //   floatWindow 是全屏 UIWindow，其 rootViewController.view 是全屏透明容器。
+    //   iOS 13+ 给 window 设 rootViewController 后，window.subviews 里往往是一个
+    //   【全屏 UITransitionView】(rootVC.view 被包在里面)。之前用
+    //   `if (childV == rootViewController.view) continue` 想跳过它，但身份比较
+    //   永远不成立 → 对全屏 TransitionView 做 hitTest 命中整屏 → 吞掉所有触摸。
+    //   这也解释了用户"放大缩小面板都没用"——吞触摸的是全屏容器，与面板尺寸无关。
     //
-    // 方案：悬浮窗本身默认就支持穿透，且是固有行为：
-    //   1) 只有落在【悬浮球】矩形内 —— 命中（点击=显示/隐藏，长按=切回OC，拖拽）
-    //   2) 只有落在【原生面板 gNativePanel】矩形内 —— 命中（原生UI/网页可交互）
-    //   3) 其余所有区域（面板外的整个屏幕） —— 一律穿透到宿主游戏，可点击可滑动
-    //
-    // 这样：点悬浮球恢复为显示/隐藏；面板内网页/原生UI照常操作；面板外宿主随便操作。
+    // 修复：完全不遍历子视图、不调用任何容器的 hitTest。只做两个矩形判定：
+    //   1) 悬浮球矩形内 —— 命中（点击=显示/隐藏，长按=切回OC，拖拽）
+    //   2) 原生面板 gNativePanel 矩形内 —— 命中（原生UI/网页可交互）
+    //   3) 其余整个屏幕 —— 一律返回 NO 穿透到宿主游戏，点击/滑动完全正常。
+    //   穿透是悬浮窗固有几何行为，不依赖任何状态，面板缩放实时生效。
     // ============================================================================
+    if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return NO;
 
-    // 1) 悬浮球：window 的直接子视图里，凡不是 rootVC.view 的可见子视图都参与命中
-    //    （悬浮球 floatBtn 直接挂在 floatWindow 上；alert 等临时视图也可能在此）
-    int count = (int)self.subviews.count;
-    for (int i = count - 1; i >= 0; i--) {
-        UIView* childV = self.subviews[i];
-        if (childV == self.rootViewController.view) continue;  // 全屏容器放到最后按矩形判定
-        if (childV.hidden || childV.alpha <= 0.01 || !childV.userInteractionEnabled) continue;
-        CGPoint childP = [self convertPoint:point toView:childV];
-        if ([childV hitTest:childP withEvent:event]) return YES;
+    // 1) 悬浮球：把它的 bounds 换算到 window 坐标再判定
+    UIView* btn = gH5GGFloatBtnView;
+    if (btn && !btn.hidden && btn.alpha > 0.01 && btn.superview) {
+        CGRect btnRect = [btn convertRect:btn.bounds toView:self];
+        if (CGRectContainsPoint(btnRect, point)) return YES;
     }
 
-    // 2) 原生面板：只在其矩形范围内命中。gNativePanel 在 rootVC.view 坐标系内，
-    //    而 rootVC.view 与 window 重合（全屏），convertRect 到 window 即屏幕矩形。
+    // 2) 原生面板：把 panel.frame 换算到 window 坐标再判定（含里面的 WKWebView）
     UIView* panel = gNativePanel;
     if (panel && !panel.hidden && panel.alpha > 0.01 && panel.superview) {
         CGRect panelRect = [panel.superview convertRect:panel.frame toView:self];
         if (CGRectContainsPoint(panelRect, point)) return YES;
     }
 
-    // 3) 面板外 + 悬浮球外 —— 穿透宿主
+    // 3) 系统弹窗：H5GGAlertView 直接挂在本 window 上且可能超出面板矩形
+    //    （全屏卡片 + 确认/取消按钮）。只要它正在显示，就放行其触摸，
+    //    否则"确定/取消/输入框"会因穿透而点不动。用类名识别，避免头文件耦合。
+    Class alertCls = NSClassFromString(@"H5GGAlertView");
+    if (alertCls) {
+        for (UIView* sub in self.subviews) {
+            if ([sub isKindOfClass:alertCls] && !sub.hidden && sub.alpha > 0.01) {
+                CGPoint subP = [self convertPoint:point toView:sub];
+                if ([sub hitTest:subP withEvent:event]) return YES;
+            }
+        }
+    }
+
+    // 4) 面板外 + 悬浮球外 + 无弹窗 —— 穿透宿主
     return NO;
 }
 

@@ -103,6 +103,8 @@ INCTXT(H5GG_SKYEVENTS, "resources/SkyEvents.json");
 //定义悬浮按钮和悬浮菜单全局变量, 防止被自动释放
 UIWindow* floatWindow=NULL;
 FloatButton* floatBtn=NULL;
+// [0.0.1 穿透修复] 供 FloatWindow.pointInside 做纯几何命中判定的悬浮球引用
+UIView* gH5GGFloatBtnView = nil;
 FloatMenu* floatH5=NULL;
 h5ggEngine* h5gg = NULL;
 UIView* gNativePanel=NULL;   // 新版原生 UI 悬浮面板容器（WindowManager 操作目标）
@@ -552,6 +554,7 @@ void initFloatButton(void (^callback)(void))
     
     //创建悬浮按钮
     floatBtn = [[FloatButton alloc] init];
+    gH5GGFloatBtnView = floatBtn;   // [0.0.1] 供 FloatWindow 穿透判定引用
     
     if(g_testapp_runmode)
         floatBtn.center = CGPointMake(150, 60);
