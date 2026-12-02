@@ -22,6 +22,8 @@
 
 extern h5ggEngine* h5gg;
 extern UIView* gNativePanel;
+@class FloatMenu;
+extern FloatMenu* floatH5;   // [v17.5] 旧 UIWebView，运行时隐藏，杜绝"第二层网页"叠加
 #ifdef __cplusplus
 extern "C" const char gH5GG_WKSHIMData[];   // INCTXT: resources/h5gg-wk-shim.js
 #else
@@ -35,6 +37,11 @@ extern const char gH5GG_WKSHIMData[];
 @property (nonatomic, strong) WKWebView* webView;
 @property (nonatomic, strong) UIView* container;
 @property (nonatomic, strong) NSArray<UIView*>* hiddenPanelSubviews;  // [v17.4] 运行时隐藏的 OC 子视图（关闭时恢复）
+// [v17.5] panel 自身原始样式备份 —— 运行 HTML 时连同背景/边框一起去掉，只留纯网页一层
+@property (nonatomic, strong) UIColor* savedPanelBg;
+@property (nonatomic, strong) UIColor* savedPanelBorderColor;
+@property (nonatomic, assign) CGFloat savedPanelBorderWidth;
+@property (nonatomic, assign) BOOL savedPanelStyle;
 @property (nonatomic, strong) UIButton* backBtn;
 @property (nonatomic, assign, readonly, getter=isActive) BOOL active;
 @property (nonatomic, copy) NSString* pendingJS;
@@ -127,6 +134,23 @@ extern const char gH5GG_WKSHIMData[];
         self.hiddenPanelSubviews = hidden;
     }
 
+    // [v17.5 关键修复] 用户反复反馈「运行 HTML 后仍有两个层次：一层网页、一层原生 OC」。
+    // 真凶：上面只隐藏了 panel 的**子视图**，却漏了 **panel 自身** 的背景色（浅色 #F2F4F8
+    // 白 / 深色暗）和 0.8pt 白色边框。webView 透明后，这些空白区域透出的就是 panel 底色，
+    // 视觉上就是「网页外面套了一层白色/黑色圆角框」= 第二层原生界面。
+    // 修复：备份后把 panel 自身背景/边框清成透明。圆角 cornerRadius/masksToBounds 保留
+    //       —— 那是悬浮窗本身的形状，不是多余的 UI 层。
+    if (!self.savedPanelStyle) {
+        self.savedPanelBg = host.backgroundColor;
+        self.savedPanelBorderWidth = host.layer.borderWidth;
+        if (host.layer.borderColor) self.savedPanelBorderColor = [UIColor colorWithCGColor:host.layer.borderColor];
+        self.savedPanelStyle = YES;
+    }
+    host.backgroundColor = [UIColor clearColor];
+    host.layer.borderWidth = 0;
+    // [v17.5] 旧 UIWebView（floatH5）若仍挂载，运行时一并隐藏，避免与 WKWebView 叠成两层
+    if (floatH5 && !floatH5.hidden) { floatH5.hidden = YES; }
+
     if (!self.container) {
         self.container = [[UIView alloc] initWithFrame:host.bounds];
         // [v17.4] 透明底：不涂深色、不涂白色，网页自身背景即为悬浮窗背景
@@ -158,6 +182,10 @@ extern const char gH5GG_WKSHIMData[];
         self.webView.backgroundColor = [UIColor clearColor];
         self.webView.opaque = NO;
         self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // [v17.5] WKWebView 的 scrollView 自带一层背景（浅色下是白色），必须一并清掉，
+        // 否则网页 transparent 区域仍会透出白色 —— 这是「白边」的另一处来源。
+        self.webView.scrollView.backgroundColor = [UIColor clearColor];
+        self.webView.scrollView.opaque = NO;
         if (@available(iOS 11.0, *)) self.webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     }
     [self.container insertSubview:self.webView atIndex:0];
@@ -474,6 +502,16 @@ extern const char gH5GG_WKSHIMData[];
     // [v17.4] 恢复运行时隐藏的 OC 子视图（顶栏/tabBar/页面/极光）—— 长按悬浮球切回原生 UI
     for (UIView* v in self.hiddenPanelSubviews) v.hidden = NO;
     self.hiddenPanelSubviews = nil;
+    // [v17.5] 恢复 panel 自身背景/边框（运行 HTML 时被清成透明）
+    UIView* host = gNativePanel;
+    if (host && self.savedPanelStyle) {
+        host.backgroundColor = self.savedPanelBg;
+        host.layer.borderWidth = self.savedPanelBorderWidth;
+        host.layer.borderColor = self.savedPanelBorderColor ? self.savedPanelBorderColor.CGColor : nil;
+        self.savedPanelBg = nil;
+        self.savedPanelBorderColor = nil;
+        self.savedPanelStyle = NO;
+    }
     // 不恢复/隐藏悬浮球 —— 本来就一直可见
     self.closing = NO;
 }

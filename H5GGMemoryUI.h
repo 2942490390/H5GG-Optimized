@@ -1093,7 +1093,8 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
             [self.depthChips addObject:c];
         }
 
-        NSArray* offs = @[@"0x100", @"0x400", @"0x1000", @"0x4000"];
+        // [v17.5] 用户指定偏移档位：0x400 / 0x1000 / 0x2000 / 0x4000
+        NSArray* offs = @[@"0x400", @"0x1000", @"0x2000", @"0x4000"];
         for (NSInteger i = 0; i < (NSInteger)offs.count; i++) {
             H5GGChip* c = H5GGMakeChip(offs[i], 24);
             c.tag = 400 + i;
@@ -1274,7 +1275,33 @@ static void H5GGShowHexDump(NSString* title, NSString* text)
     NSIndexPath* ip = [self.table indexPathForRowAtPoint:p];
     if (!ip || ip.row >= (NSInteger)self.chains.count) return;
     NSDictionary* c = self.chains[ip.row];
-    NSString* text = [NSString stringWithFormat:@"%@\n%@\n基址 %@+%@", c[@"text"], c[@"depth"], c[@"module"], c[@"moduleOffset"]];
+
+    // [v17.5] 按用户要求重做复制格式：
+    //   模块名称 + 基址偏移 + 1层指针 + 2层指针 + 3层指针 + 4层指针
+    //   层数取决于用户当前选择的深度数字（self.depth，取与实际 hops 的较小值）。
+    // 每条 hop 记录 {where: 指针槽地址, offset: 相对上一层偏移}。
+    NSString* modName = ([c[@"module"] description] ?: @"?").lastPathComponent ?: @"?";
+    NSString* modBase = [c[@"moduleBase"] description] ?: @"0x0";
+    NSString* modOff  = [c[@"moduleOffset"] description] ?: @"0x0";
+
+    NSMutableString* text = [NSMutableString string];
+    // 第一段：模块名称 + 基址偏移
+    [text appendFormat:@"%@  %@+%@", modName, modBase, modOff];
+
+    NSArray* hops = [c[@"hops"] isKindOfClass:NSArray.class] ? c[@"hops"] : @[];
+    NSInteger level = MIN((NSInteger)self.depth, (NSInteger)hops.count);
+    if (level < 1) level = (NSInteger)hops.count;
+    for (NSInteger i = 0; i < level; i++) {
+        NSDictionary* h = hops[i];
+        UInt64 where = [h[@"where"] unsignedLongLongValue];
+        long long off = [h[@"offset"] longLongValue];
+        [text appendFormat:@"\n%ld层指针  +0x%llX @ 0x%llX",
+            (long)(i + 1), (unsigned long long)(off < 0 ? 0 : off), where];
+    }
+    // 末段：最终命中的静态基址（指针链落点）
+    UInt64 base = [c[@"base"] unsignedLongLongValue];
+    [text appendFormat:@"\n基址  0x%llX", base];
+
     UIPasteboard.generalPasteboard.string = text;
     [H5GGNativeToast show:@"指针链已复制"];
 }

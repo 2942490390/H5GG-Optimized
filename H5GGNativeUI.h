@@ -890,6 +890,8 @@ static dispatch_queue_t H5GGSearchQueue(void)
 @property (nonatomic, strong) UITextView* codeView;           // [v17.4] 代码编辑区（JS 或 HTML），与控制台同字号
 @property (nonatomic, strong) UIButton* openBtn;              // 右侧「打开」按钮（运行代码）
 @property (nonatomic, strong) UIButton* loadFileBtn;          // [v17.4] 加载本地 html/js 文件
+@property (nonatomic, strong) UITextField* urlField;          // [v17.5] 在线链接 http(s) 输入框
+@property (nonatomic, strong) UIButton* runUrlBtn;            // [v17.5] 「运行链接」按钮
 @end
 @implementation H5GGScriptVC
 
@@ -901,6 +903,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
 //  · 不写死任何链接/代码，用户内容持久化到 NSUserDefaults。
 static NSString* const kH5GGJSCodeKey    = @"h5gg.script.jsCode";
 static NSString* const kH5GGHtmlCodeKey  = @"h5gg.script.htmlCode";
+static NSString* const kH5GGUrlKey       = @"h5gg.script.url";   // [v17.5] 在线链接持久化
 
 - (NSInteger)currentMode { return self.modeTab ? self.modeTab.selectedSegmentIndex : 0; }
 
@@ -929,6 +932,20 @@ static NSString* const kH5GGHtmlCodeKey  = @"h5gg.script.htmlCode";
     self.loadFileBtn = H5GGBtn(@"加载本地文件", [H5GGTheme card2], 26);
     [self.loadFileBtn addTarget:self action:@selector(loadLocalFile:) forControlEvents:UIControlEventTouchUpInside];
     [self.scroll addSubview:self.loadFileBtn];
+
+    // [v17.5] 恢复「在线链接」：URL 输入框 + 「运行链接」按钮（第二行）
+    //  用户明确要求保留直接运行 http(s) 链接的能力，不写死任何地址。
+    self.urlField = H5GGFld(@"输入在线链接 http(s)://...", 26);
+    self.urlField.keyboardType = UIKeyboardTypeURL;
+    self.urlField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.urlField.autocorrectionType = UITextAutocorrectionTypeNo;
+    [self.scroll addSubview:self.urlField];
+
+    self.runUrlBtn = H5GGBtn(@"运行链接", [H5GGTheme card2], 26);
+    [self.runUrlBtn addTarget:self action:@selector(runUrlAction:) forControlEvents:UIControlEventTouchUpInside];
+    [self.scroll addSubview:self.runUrlBtn];
+    NSUserDefaults* ud0 = [NSUserDefaults standardUserDefaults];
+    self.urlField.text = [ud0 stringForKey:kH5GGUrlKey] ?: @"";
 
     // [v17.4] 代码编辑区：与控制台代码区完全一致的字号/内边距/配色
     self.codeView = [[UITextView alloc] init];
@@ -1007,6 +1024,19 @@ static NSString* const kH5GGHtmlCodeKey  = @"h5gg.script.htmlCode";
     }
 }
 
+// [v17.5] 运行在线链接（http/https/file），与 tab 选择无关，始终走 WKWebView 运行器
+- (void)runUrlAction:(UIButton*)b {
+    if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
+    [self.view endEditing:YES];
+    NSString* u = [self.urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (!u.length) { [H5GGNativeToast show:@"请先输入在线链接"]; return; }
+    if (![u hasPrefix:@"http://"] && ![u hasPrefix:@"https://"] && ![u hasPrefix:@"file://"])
+        u = [@"https://" stringByAppendingString:u];
+    [[NSUserDefaults standardUserDefaults] setObject:self.urlField.text forKey:kH5GGUrlKey];
+    [h5gg openURL:u title:u];
+    [H5GGNativeToast show:@"已打开在线链接（长按悬浮球切回）"];
+}
+
 - (BOOL)textView:(UITextView*)tv shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text {
     return YES;   // 保留换行
 }
@@ -1024,8 +1054,13 @@ static NSString* const kH5GGHtmlCodeKey  = @"h5gg.script.htmlCode";
     self.openBtn.frame = CGRectMake(w - pad - openW, top, openW, tabH);
     self.loadFileBtn.frame = CGRectMake(w - pad - openW - gap - loadW, top, loadW, tabH);
 
+    // [v17.5] 第 2 行：在线链接输入框（左） + 运行链接按钮（右）
+    CGFloat urlBtnW = 72, urlY = top + tabH + gap;
+    self.urlField.frame = CGRectMake(pad, urlY, w - 2*pad - urlBtnW - gap, tabH);
+    self.runUrlBtn.frame = CGRectMake(w - pad - urlBtnW, urlY, urlBtnW, tabH);
+
     // 代码编辑区：铺满剩余空间（与控制台代码区同字号）
-    CGFloat bodyTop = top + tabH + gap;
+    CGFloat bodyTop = urlY + tabH + gap;
     CGFloat bodyH = MAX(80, h - bodyTop - reserve - 6);
     self.codeView.frame = CGRectMake(pad, bodyTop, w - 2*pad, bodyH);
     self.scroll.contentSize = CGSizeMake(w, bodyTop + bodyH + 8);
@@ -1885,23 +1920,25 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     self.statusBadge.layer.masksToBounds = YES;
     [hv addSubview:self.statusBadge];
 
-    // 尺寸胶囊 S / M / L（窗口缩放：40% / 70% / 100%）
+    // [v17.5] 尺寸圆钮 S / M / L（窗口缩放：40% / 70% / 100%）
+    //  用户反馈原 12x18 椭圆太小点不到 —— 改为 26x26 正圆、加大字号、加大点击热区。
     NSArray* sizeSpecs = @[@"S", @"M", @"L"];
     for (int i = 0; i < 3; i++) {
-        UIButton* b = H5GGBtn(sizeSpecs[i], [UIColor clearColor], 20);
-        [b setTitleColor:[H5GGTheme text2] forState:UIControlStateNormal];
-        b.titleLabel.font = [H5GGTheme font:10 bold:YES];
-        b.layer.cornerRadius = 10;
+        UIButton* b = H5GGBtn(sizeSpecs[i], [H5GGTheme card2], 26);
+        [b setTitleColor:[H5GGTheme text] forState:UIControlStateNormal];
+        b.titleLabel.font = [H5GGTheme font:12 bold:YES];
+        b.layer.cornerRadius = 13;   // 26/2 → 正圆
         b.layer.borderWidth = 0.8;
         b.layer.borderColor = [[H5GGTheme separator] CGColor];
         b.tag = 310 + i;   // 310=S 311=M 312=L
         [b addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
         [hv addSubview:b];
     }
-    // 关闭按钮 X
-    UIButton* close = H5GGBtn(@"✕", [UIColor clearColor], 20);
+    // 关闭按钮 X（正圆、红色）
+    UIButton* close = H5GGBtn(@"✕", [H5GGTheme card2], 26);
     [close setTitleColor:[H5GGTheme danger] forState:UIControlStateNormal];
-    close.titleLabel.font = [H5GGTheme font:13 bold:YES];
+    close.titleLabel.font = [H5GGTheme font:14 bold:YES];
+    close.layer.cornerRadius = 13;
     close.tag = 302;
     [close addTarget:self action:@selector(headerAction:) forControlEvents:UIControlEventTouchUpInside];
     [hv addSubview:close];
@@ -2106,22 +2143,29 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     BOOL land = pw > ph;
     self.tabBar.vertical = land;
 
-    // [v17] header 精简：缩小高度、收敛副标题，留出更多内容空间
-    CGFloat headerH = 32;
+    // [v17.5] header 加高到 40，容纳 26px 正圆按钮；副标题保留。
+    CGFloat headerH = 40;
     self.header.frame = CGRectMake(6, 4, pw - 12, headerH);
     self.headerGlass.frame = self.header.bounds;
     UIView* hv = self.headerGlass.effectView.contentView;
     CGFloat hw = self.header.bounds.size.width;
     UIView* avatar = [hv viewWithTag:30];
-    avatar.frame = CGRectMake(6, (headerH - 20)/2, 20, 20);
-    self.headTitle.frame = CGRectMake(31, 3, hw - 128, 15);
-    self.headSubtitle.frame = CGRectMake(31, 17, hw - 128, 12);
-    self.statusBadge.frame = CGRectMake(hw - 100, (headerH - 15)/2, 42, 15);
-    // 尺寸胶囊 + 关闭，右对齐
+    avatar.frame = CGRectMake(6, (headerH - 22)/2, 22, 22);
+    avatar.layer.cornerRadius = 8;
+    // [v17.5] 右侧 4 个 26px 圆钮 + 间距 5，共 4*26+3*5 = 119
+    const CGFloat btnD = 26, btnGap = 5;
+    CGFloat btnRight = hw - 6;
+    CGFloat statusW = 44;
+    CGFloat titleRight = btnRight - (4*btnD + 3*btnGap) - statusW - 6;  // 标题不被圆钮/徽章覆盖
+    self.headTitle.frame = CGRectMake(32, 5, MAX(60, titleRight - 32), 16);
+    self.headSubtitle.frame = CGRectMake(32, 21, MAX(60, titleRight - 32), 12);
+    self.statusBadge.frame = CGRectMake(btnRight - (4*btnD + 3*btnGap) - statusW - 2, (headerH - 15)/2, statusW, 15);
+    // S / M / L / X 正圆，右对齐
     NSInteger sizeTags[4] = {310, 311, 312, 302};
     for (int i = 0; i < 4; i++) {
         UIView* b = [hv viewWithTag:sizeTags[i]];
-        b.frame = CGRectMake(hw - 54 + i * 13, (headerH - 18)/2, 12, 18);
+        b.frame = CGRectMake(btnRight - (4-i)*(btnD) - (3-i)*btnGap, (headerH - btnD)/2, btnD, btnD);
+        b.layer.cornerRadius = btnD/2;   // 强制正圆
     }
 
     CGFloat top = headerH + 8;
