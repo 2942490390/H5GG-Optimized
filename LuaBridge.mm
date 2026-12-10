@@ -762,47 +762,14 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
                 }
             }
         }
-        // [v15.9] 两套 profile 的 gettop 都严格校验失败 → 仍不放弃：
-        // 遍历所有非系统 image，扫描 __text 找 gettop 特征唯一命中处，
-        // 以它为锚点按「相对 gettop 的固定偏移」重建整套函数地址（跨版本自愈）。
-        // 这样即便真机是全新版本，只要函数簇相对距离不变就能工作，且全程严格校验。
-        if (!matched) {
-            uint32_t n = _dyld_image_count();
-            for (uint32_t i = 0; i < n && !matched; i++) {
-                if ([self imagePathIsSystem:i]) continue;
-                uint64_t hdrAddr = (uint64_t)_dyld_get_image_header(i);
-                uint64_t ts = 0, tsz = 0;
-                if (!hdrAddr || !H5GGTextSectionRange(hdrAddr, &ts, &tsz)) continue;
-                uint64_t hits = 0, first = 0;
-                for (uint64_t off = 0; off + 28 <= tsz; off += 4) {
-                    if (H5GGStrictLuaGettop(ts + off)) {
-                        if (!hits) first = ts + off;
-                        hits++;
-                        if (hits > 1) break;
-                    }
-                }
-                if (hits != 1) continue;   // 必须唯一命中，杜绝误判
-                // 以命中的 gettop 为锚，用新版 profile 的相对偏移重建整套 RVA
-                uint64_t newGettop = [H5GGProfileSky168()[@"gettop"] unsignedLongLongValue];
-                NSMutableDictionary* p = [H5GGProfileSky168() mutableCopy];
-                NSDictionary* rel = @{
-                    @"settop":@(0x2D73C68), @"getglobal":@(0x2D75844), @"type":@(0x2D74294),
-                    @"tolstring":@(0x2D74DC4), @"loadstring":@(0x2D79198),
-                    @"pcallk":@(0x2D76880), @"callk":@(0x2D767E0)
-                };
-                for (NSString* k in rel) {
-                    int64_t d = (int64_t)[rel[k] unsignedLongLongValue] - (int64_t)newGettop;
-                    p[k] = @((uint64_t)((int64_t)first + d));
-                }
-                p[@"gettop"] = @(first - hdrAddr);
-                p[@"imageIndex"] = @((int)i);
-                [_offsets removeAllObjects];
-                [_offsets addEntriesFromDictionary:p];
-                _profile = @"auto-relocated";
-                _luaVersion = 52;
-                matched = YES;
-            }
-        }
+        // [v16.0] 删除 v15.9 的 auto-relocated 全 image 扫描 —— 它是「初始化卡住」的元凶：
+        // 在主线程对所有非系统 image 逐 4 字节扫几十 MB __text 做 28 字节 memcmp，
+        // 同步阻塞 UI，用户感知为「点初始化就卡死」。
+        // 真正执行只需要 5 个核心函数（gettop/settop/tolstring/loadstring/pcallk），
+        // 它们由后面的 H5GGRefineLuaFunctions 在主二进制 __text 上一次遍历、带完整
+        // 边界保护地特征自愈获得，不依赖 profile 是否匹配。getglobal/type/callk
+        // 执行链根本不用，缺失只影响加速/深度校验，不影响功能。
+        // 因此 profile 回退只做「严格校验的双 profile」即可，无需全 image 扫描。
     }
 
     // 3) profile / 自定义偏移兜底（相对 image header）
@@ -997,6 +964,20 @@ typedef struct _H5GGLuaStateProbe {
 // 即 g->l_registry 在 +0x38；其它版本容忍 0x20~0x48 的常见位置。
 static BOOL H5GGGlobalLooksLikeLua(uint64_t g, mach_port_t port)
 {
+    // [v16.0] 强判据优先：Lua 5.2 的 global_State->version 是指向 lua_Number 的
+    // 指针， Sky 魔改版该字段在 +0xF8，指向常量 502.0。能同时对上
+    // mainthread(+0xF0) 回指 + version==502.0 的几乎不可能是假对象。
+    // 假 state 一旦蒙混过关，probeStateResult 会在其上执行 Lua → EXC_BAD_ACCESS，
+    // 而 @catch 抓不住 SIGSEGV，进程直接崩 —— 所以这里必须尽量严格。
+    uint64_t versionPtr = 0;
+    if (H5GGReadMem(port, g + H5GG_GS_VERSION_OFF, &versionPtr, 8) &&
+        versionPtr >= 0x100000000ULL && !(versionPtr & 7)) {
+        double ver = 0;
+        if (H5GGReadMem(port, versionPtr, &ver, 8) && ver >= 500.0 && ver < 600.0) {
+            return YES;   // version 字段有效（502.0 / 503.0 等都收）
+        }
+    }
+    // 兜底判据：l_registry 附近存在 Table（老逻辑，兼容 version 字段被内联的情况）
     static const uint64_t kRegOffs[] = { 0x38, 0x40, 0x30, 0x28, 0x20, 0x48 };
     for (size_t i = 0; i < sizeof(kRegOffs) / sizeof(kRegOffs[0]); i++) {
         uint64_t reg = 0;
@@ -1323,9 +1304,11 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     mach_port_t port = _port;
     mach_vm_address_t address = 0;
     uint64_t bytesSeen = 0, bytesProbed = 0, strongHits = 0;
-    // [v15.5] 预算从「60 万个探针（≈9.6MB）」提升到 1.5GB —— 旧预算是 v15.4
-    // 扫描 0 命中的第二个原因：游戏堆动辄数百 MB，9.6MB 往往连真正的主状态都没扫到。
-    const uint64_t kBudgetBytes = 1536ULL << 20;
+    // [v16.0] 预算从 1.5GB 降回 384MB：1.5GB 在游戏运行时逐段 mach_vm_read 会在
+    // 后台线程长时间抢占内存带宽，用户感知为「初始化后卡住/游戏卡顿」，甚至被
+    // 系统看门板杀掉。真正的主 lua_State 通常在堆前部，384MB 足够覆盖；
+    // 且单例直链（若有）已排在候选首位，不必扫满 1.5GB。
+    const uint64_t kBudgetBytes = 384ULL << 20;
     const size_t kChunk = 1 << 20;
     const size_t kOverlap = 0x60;       // 让跨块的 lua_State 也能被完整看到
 
