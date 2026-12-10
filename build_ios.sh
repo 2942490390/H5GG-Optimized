@@ -75,7 +75,7 @@ cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 15.7.0-studio
+Version: 15.8.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
@@ -83,9 +83,9 @@ Description: H5GG v15.4 Studio - iOS mod engine. v15.4 fixes: bridge candidate s
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.7.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.7.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb"

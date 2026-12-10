@@ -209,6 +209,9 @@ return true\n";
 // [v15.4] 光遇版本锚点常量（必须定义在 profile 之前）
 // 0.16.2 主二进制：double 502.0 位于 RVA 0x03B931F8
 // 0.16.8 主二进制（Sky-iOS-Gold 2026-11-24，79.8MB）：全二进制唯一，位于 RVA 0x03C713B8
+// [v15.8] 新版本主二进制（用户提供 Sky-iOS-Gold，MD5 e5b17b9b…，76MB）：
+//   经反汇编确认 double 502.0 唯一命中于 RVA 0x03D44D08；Lua 函数族整体平移 +0x84704。
+static const uint64_t kSkyNewVersionRva      = 0x03D44D08;
 static const uint64_t kSky162VersionRva      = 0x03B931F8;
 // [v15.7] 关键实证：对 0.16.8 主二进制逐条反汇编确认，game 单例 slot(0x55CFB50) 与
 // 实例内 lua_State 字段偏移(0x7CF8) 与 0.16.2 **完全相同** —— Lua 函数族整体偏移了
@@ -218,6 +221,8 @@ static const uint64_t kSky162VersionRva      = 0x03B931F8;
 static const uint64_t kSkySingletonRva       = 0x055CFB50;  // game 单例 slot（0.16.2/0.16.8 相同）
 static const uint64_t kSkyLuaStateOffset     = 0x7CF8;      // game 对象内 lua_State 字段偏移（同上）
 static const uint64_t kSky168VersionRva      = 0x03C713B8;
+// [v15.8] 当前生效的版本锚点（指向用户提供的最新主二进制）
+static const uint64_t kSkyActiveVersionRva   = kSkyNewVersionRva;
 
 // Sky 在 global_State 里追加的两个字段（0.16.2 注入源码 kLuaGlobal* 常量，0.16.8 沿用）
 #define H5GG_GS_MAINTHREAD_OFF  240ULL   // global_State + 0xF0 -> mainthread
@@ -234,40 +239,44 @@ static const uint64_t kSky168VersionRva      = 0x03C713B8;
 //   callk      ci->u.c.k = k; ci->u.c.ctx = ctx; luaD_call                    → 调用
 static NSDictionary* H5GGProfileSky168(void)
 {
+    // [v15.8] 全部地址改为对用户提供的最新主二进制（MD5 e5b17b9b）逐条反汇编确认的新值。
+    // 证据链：① 5 条机器码特征在新 __text 唯一命中，反推入口 = profile 值；
+    //        ② 游戏侧 pcallk 调用点(0x1c79088 等)传入的 getglobal/type/gettop 地址与新值一致；
+    //        ③ lua_State 布局未变（top=+0x10 / ci=+0x20 / g=+0x18）。
+    // 函数族相对 gettop 的距离在新旧版本完全相同（gettop→pcallk=0x2c40、→tolstring=0x1184），
+    // 仅整体平移 +0x84704，故逐项 = 旧值 + 0x84704。
     return @{
-        @"gettop"     : @(0x2CEF53C),
-        @"settop"     : @(0x2CEF564),
-        @"getglobal"  : @(0x2CF1140),
-        @"type"       : @(0x2CEFB90),
-        @"tolstring"  : @(0x2CF06C0),
-        @"loadstring" : @(0x2CF4A94),
-        @"pcallk"     : @(0x2CF217C),
-        @"callk"      : @(0x2CF20DC),
-        @"versionRVA" : @(kSky168VersionRva),
+        @"gettop"     : @(0x2D73C40),   // 旧 0x2CEF53C
+        @"settop"     : @(0x2D73C68),   // 旧 0x2CEF564
+        @"getglobal"  : @(0x2D75844),   // 旧 0x2CF1140
+        @"type"       : @(0x2D74294),   // 旧 0x2CEFB90
+        @"tolstring"  : @(0x2D74DC4),   // 旧 0x2CF06C0（特征起点 +0x10）
+        @"loadstring" : @(0x2D79198),   // 旧 0x2CF4A94（3 处同形，ADR 判据唯一命中）
+        @"pcallk"     : @(0x2D76880),   // 旧 0x2CF217C
+        @"callk"      : @(0x2D767E0),   // 旧 0x2CF20DC
+        @"versionRVA" : @(kSkyActiveVersionRva),
         @"imageIndex" : @(-1),           // -1 = 主可执行文件
         @"baseOffset" : @(0),
-        @"note"       : @"Sky iOS 0.16.8 (main binary 2026-11-24, all RVAs verified by disassembly)"
+        @"note"       : @"Sky iOS (main binary MD5 e5b17b9b, all RVA re-verified by disassembly 2026-12-10)"
     };
 }
 
 static NSDictionary* H5GGProfileSky79(void)
 {
+    // [v15.8] 与 sky168 profile 同步到最新主二进制；保留 profile 别名兼容。
     return @{
-        @"gettop"     : @(0x2CEF53C),
-        @"settop"     : @(0x2CEF564),
-        @"getglobal"  : @(0x2CF1140),
-        @"type"       : @(0x2CEFB90),
-        @"tolstring"  : @(0x2CF06C0),
-        @"loadstring" : @(0x2CF4A94),
-        // [v15.4] 修正：旧值 0x1DA59D4 反汇编为一条 ret 桩（函数尾部），
-        // 调用即栈错乱崩溃；0x2CF217C 才是真正的 lua_pcallk。
-        // 旧表把 0x2CF217C 错标成 tonumber，导致执行必崩。
-        @"pcallk"     : @(0x2CF217C),
-        @"callk"      : @(0x2CF20DC),
-        @"versionRVA" : @(kSky168VersionRva),
+        @"gettop"     : @(0x2D73C40),
+        @"settop"     : @(0x2D73C68),
+        @"getglobal"  : @(0x2D75844),
+        @"type"       : @(0x2D74294),
+        @"tolstring"  : @(0x2D74DC4),
+        @"loadstring" : @(0x2D79198),
+        @"pcallk"     : @(0x2D76880),
+        @"callk"      : @(0x2D767E0),
+        @"versionRVA" : @(kSkyActiveVersionRva),
         @"imageIndex" : @(0),
         @"baseOffset" : @(0),
-        @"note"       : @"Sky iOS legacy profile (gettop..loadstring verified); pcallk fixed in v15.4"
+        @"note"       : @"Sky iOS profile (v15.8 re-verified RVA on latest main binary)"
     };
 }
 
@@ -726,7 +735,7 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     // [v15.4] 验证性 profile 回退（按版本优先级）：符号被 strip（光遇等）时
     // dlsym/symtab 都是 0，遍历主可执行文件用相对偏移定位候选 gettop，函数序言
     // 签名校验通过才采用整套偏移，杜绝「盲套偏移→跳飞崩溃」。
-    // 0.16.8（0x2CEF53C）优先，其次 0.16.2（0x02BE002C）。
+    // 最新版（v15.8, 0x2D73C40）优先，其次 0.16.2（0x02BE002C）。
     if (!_gettop && !_offsets[@"gettop"]) {
         NSArray* profiles = @[ H5GGProfileSky168(), H5GGProfileSky162() ];
         NSArray* names = @[ @"sky-0.16.8", @"sky-0.16.2" ];
@@ -918,10 +927,10 @@ static uint64_t H5GGFindSkyStateDirect(uint64_t header, uint64_t singletonRva, u
 // 误判候选导致的：扫描器用错偏移找到假候选，验证器用 +8 当然校验失败；若跳过验证直接
 // 执行就会把假地址当 lua_State 调用 → EXC_BAD_ACCESS 崩溃。这里统一为权威布局。
 // [v15.4] Sky 魔改 Lua 5.2 的 lua_State 精确布局。
-// 反汇编 0.16.8 主二进制（Sky-iOS-Gold, 2026-11-24）实证：
-//   lua_gettop 0x2CEF53C : ldr x8,[x0,#0x10] / ldr x9,[x0,#0x20] / ldr x9,[x9]
-//   lua_getglobal 0x2CF1140 : ldr x8,[x0,#0x18] / ldr x0,[x8,#0x38]
-//   lua_pcallk 0x2CF217C : ldr x9,[x19,#0x38]（stack） / ldr/str [x19,#0x78]（errorJmp）
+// 反汇编最新主二进制（MD5 e5b17b9b, 2026-12-10）实证（v15.8 更新为新地址，布局未变）：
+//   lua_gettop 0x2D73C40 : ldr x8,[x0,#0x10] / ldr x9,[x0,#0x20] / ldr x9,[x9]
+//   lua_getglobal 0x2D75844 : ldr x8,[x0,#0x18] / ldr x0,[x8,#0x38]
+//   lua_pcallk 0x2D76880 : ldr x9,[x19,#0x38]（stack） / ldr/str [x19,#0x78]（errorJmp）
 // 与上游 5.2.4 相比：删除了 lu_byte status 字段，其后所有成员整体前移 8 字节。
 typedef struct _H5GGLuaStateProbe {
     uint64_t next;          // +0x00
