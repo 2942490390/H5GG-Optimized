@@ -1,0 +1,13 @@
+# H5GG 15.8.0-studio checksums
+
+## MD5
+825ed14a1fabd72478f3aaa0b3573f71  H5GG.dylib
+3ec9682d26ec2973ae8a120fe3e47e9e  com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb
+ee8922c77c4690b69d0f91fc4f822490  TrollStore_H5GG_15.8.0.tipa
+bf47007a31017d92bb114c87f72fac7e  H5GG-Optimized-source.zip
+
+## SHA-256
+bbf8b16f633d20d7b847e18c56d799554a16c5a6c9fa2175848ccad8a57d842c  H5GG.dylib
+4673b40018641deea9c12499b7aba0a3bcad897ff22a7aa5eee48aaa4a0bd4fe  com.test.h5gg.optimized_15.8.0-studio_iphoneos-arm.deb
+abc2fb4ddcb7e8b2a2ba40d994a123987b8fe62ce6a0b13558636ac2b1d55705  TrollStore_H5GG_15.8.0.tipa
+6ef6dcd199c913e6eb2abc04a0eab1b128ef675512dad35180d7f745e1627e28  H5GG-Optimized-source.zip
