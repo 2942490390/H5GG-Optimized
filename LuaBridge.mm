@@ -488,41 +488,23 @@ static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len);
 static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5]);
 
 // [v15] 函数序言签名校验：strip 掉符号表的游戏（如光遇 Sky-iOS-Gold）无法用
-// dlsym/LC_SYMTAB 找到 lua_*，但函数机器码本身还在。我们对候选地址反汇编前几条
-// 指令，用 lua_gettop/lua_settop/lua_type 的稳定序言特征判定"这里到底是不是 Lua API"，
-// 通过校验才允许套用 profile 偏移 —— 这是 v11「盲目套偏移→跳飞崩溃」和
-// v12「一律不套→桥接永远失败」之间的正确平衡点。
+// dlsym/LC_SYMTAB 找到 lua_*，但函数机器码本身还在。
+// [v15.9] 移除了旧的「宽松4特征」校验 H5GGLooksLikeLuaGettop —— 它只检查
+// [x0,#0x10]/[x0,#0x20] 两次 ldr + sub + lsr#4，在真机游戏版本与 profile 不符时
+// 会把无关代码误判为 gettop，套上整套错误 RVA → 初始化后执行野指针崩溃。
+// 统一改用下面的 H5GGStrictLuaGettop（28 字节逐字节精确匹配）。
 //
-// Lua 5.2 lua_gettop(L) 在 arm64 上的典型序言（本项目对 Sky-iOS-Gold 反汇编实测）：
-//   ldr x8, [x0, #0x10]      ; L->top
-//   ldr x9, [x0, #0x20]      ; L->ci
-//   ldr x9, [x9]             ; ci->func
-//   sub x8, x8, x9
-//   sub x8, x8, #0x10
-//   lsr x0, x8, #4           ; return (top - ci->func - 1)
-// 我们放宽为：前 6 条里出现 [x0,#0x10] 与 [x0,#0x20] 两次 ldr + 一次 sub(reg,reg)，
-// 且结尾附近 lsr #4 / ret，避免不同编译器优化等级误判。
-static BOOL H5GGLooksLikeLuaGettop(uint64_t addr)
+// Lua 5.2 lua_gettop(L) 在 arm64 上的序言（Sky-iOS-Gold 反汇编实测，新旧版本字节相同）：
+//   ldr x8,[x0,#0x10] / ldr x9,[x0,#0x20] / ldr x9,[x9] / sub / sub #0x10 / lsr #4
+static BOOL H5GGStrictLuaGettop(uint64_t addr)
 {
     if (!H5GGIsExecutablePointer(addr)) return NO;
-    const uint32_t* code = (const uint32_t*)(uintptr_t)addr;
-    BOOL sawTop16 = NO, sawCi20 = NO, sawSub = NO, sawLsr4 = NO;
-    for (int i = 0; i < 12; i++) {
-        uint32_t w = code[i];
-        // ldr Xt, [Xn, #imm12]  = 0xF9400000 | (imm12<<10) | (Rn<<5) | Rt
-        if ((w & 0xFFC00000) == 0xF9400000) {
-            int byteOff = (int)((w >> 10) & 0xFFF) * 8;    // 64 位 ldr，imm12 以 8 字节为单位
-            int rn = (w >> 5) & 0x1F;
-            if (rn == 0 && byteOff == 0x10) sawTop16 = YES;   // ldr Xt,[x0,#0x10] (L->top)
-            if (rn == 0 && byteOff == 0x20) sawCi20  = YES;   // ldr Xt,[x0,#0x20] (L->ci)
-        }
-        // sub Xd, Xn, Xm (shifted reg) = 0x8B200000|...；sub(imm) = 0xD1000000|...
-        if ((w & 0xFFE0FC00) == 0x8B200000 || (w & 0xFFC00000) == 0xD1000000) sawSub = YES;
-        // lsr Xd, Xn, #4 = 0xD3400000 | (immr<<16)|(imms<<10)|...  immr=4,imms=63
-        if ((w & 0xFFC00000) == 0xD3400000 && ((w >> 16) & 0x3F) == 4) sawLsr4 = YES;
-        if (w == 0xD65F03C0) break;  // ret
-    }
-    return sawTop16 && sawCi20 && sawSub && sawLsr4;
+    static const uint8_t sig[] = {
+        0xFD,0x7B,0xBF,0xA9, 0xFD,0x03,0x00,0x91,
+        0x08,0x08,0x40,0xF9, 0x09,0x10,0x40,0xF9, 0x29,0x01,0x40,0xF9,
+        0x08,0x01,0x09,0xCB, 0x08,0x41,0x00,0xD1
+    };
+    return memcmp((const void*)(uintptr_t)addr, sig, sizeof(sig)) == 0;
 }
 
 // v11 崩溃根因（真实崩溃日志指向 -[H5GGRunner ensureContainer]，但桥接页"初始化"
@@ -735,7 +717,12 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     // [v15.4] 验证性 profile 回退（按版本优先级）：符号被 strip（光遇等）时
     // dlsym/symtab 都是 0，遍历主可执行文件用相对偏移定位候选 gettop，函数序言
     // 签名校验通过才采用整套偏移，杜绝「盲套偏移→跳飞崩溃」。
-    // 最新版（v15.8, 0x2D73C40）优先，其次 0.16.2（0x02BE002C）。
+    // [v15.9] 关键修复：改用「严格逐字节校验」并同时尝试新旧两套 gettop 偏移。
+    // 旧逻辑只拿当前 profile 的单一偏移 + 宽松4特征校验，一旦真机游戏版本与该
+    // profile 不符（如真机是 0x2CEF53C 旧版、profile 写的是新版 0x2D73C40），
+    // 宽松校验会把无关代码误判成 gettop → 套上整套错误 RVA → 初始化后执行崩溃。
+    // 现在：新旧两个 offset 都试，且必须 28 字节完全匹配才认；命中哪个 offset
+    // 就用与之配套的那套 profile，从根本上杜绝「版本错配套错地址」。
     if (!_gettop && !_offsets[@"gettop"]) {
         NSArray* profiles = @[ H5GGProfileSky168(), H5GGProfileSky162() ];
         NSArray* names = @[ @"sky-0.16.8", @"sky-0.16.2" ];
@@ -746,7 +733,7 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
             uint64_t gettopOff = [sky[@"gettop"] unsignedLongLongValue];
             // 先试主可执行文件（0.16.x 的 RVA 都相对它）
             uint64_t cand = mainHdr + gettopOff;
-            if (mainHdr && H5GGLooksLikeLuaGettop(cand)) {
+            if (mainHdr && H5GGStrictLuaGettop(cand)) {
                 NSMutableDictionary* p = [sky mutableCopy];
                 p[@"imageIndex"] = @(-1);            // -1 = 主可执行文件
                 [_offsets removeAllObjects];
@@ -763,7 +750,7 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
                         (const struct mach_header_64*)_dyld_get_image_header(i);
                     if (!hdr || hdr->magic != MH_MAGIC_64) continue;
                     uint64_t c = (uint64_t)hdr + gettopOff;
-                    if (H5GGLooksLikeLuaGettop(c)) {
+                    if (H5GGStrictLuaGettop(c)) {
                         NSMutableDictionary* p = [sky mutableCopy];
                         p[@"imageIndex"] = @((int)i);
                         [_offsets removeAllObjects];
@@ -773,6 +760,47 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
                         matched = YES;
                     }
                 }
+            }
+        }
+        // [v15.9] 两套 profile 的 gettop 都严格校验失败 → 仍不放弃：
+        // 遍历所有非系统 image，扫描 __text 找 gettop 特征唯一命中处，
+        // 以它为锚点按「相对 gettop 的固定偏移」重建整套函数地址（跨版本自愈）。
+        // 这样即便真机是全新版本，只要函数簇相对距离不变就能工作，且全程严格校验。
+        if (!matched) {
+            uint32_t n = _dyld_image_count();
+            for (uint32_t i = 0; i < n && !matched; i++) {
+                if ([self imagePathIsSystem:i]) continue;
+                uint64_t hdrAddr = (uint64_t)_dyld_get_image_header(i);
+                uint64_t ts = 0, tsz = 0;
+                if (!hdrAddr || !H5GGTextSectionRange(hdrAddr, &ts, &tsz)) continue;
+                uint64_t hits = 0, first = 0;
+                for (uint64_t off = 0; off + 28 <= tsz; off += 4) {
+                    if (H5GGStrictLuaGettop(ts + off)) {
+                        if (!hits) first = ts + off;
+                        hits++;
+                        if (hits > 1) break;
+                    }
+                }
+                if (hits != 1) continue;   // 必须唯一命中，杜绝误判
+                // 以命中的 gettop 为锚，用新版 profile 的相对偏移重建整套 RVA
+                uint64_t newGettop = [H5GGProfileSky168()[@"gettop"] unsignedLongLongValue];
+                NSMutableDictionary* p = [H5GGProfileSky168() mutableCopy];
+                NSDictionary* rel = @{
+                    @"settop":@(0x2D73C68), @"getglobal":@(0x2D75844), @"type":@(0x2D74294),
+                    @"tolstring":@(0x2D74DC4), @"loadstring":@(0x2D79198),
+                    @"pcallk":@(0x2D76880), @"callk":@(0x2D767E0)
+                };
+                for (NSString* k in rel) {
+                    int64_t d = (int64_t)[rel[k] unsignedLongLongValue] - (int64_t)newGettop;
+                    p[k] = @((uint64_t)((int64_t)first + d));
+                }
+                p[@"gettop"] = @(first - hdrAddr);
+                p[@"imageIndex"] = @((int)i);
+                [_offsets removeAllObjects];
+                [_offsets addEntriesFromDictionary:p];
+                _profile = @"auto-relocated";
+                _luaVersion = 52;
+                matched = YES;
             }
         }
     }
@@ -1157,7 +1185,9 @@ static BOOL H5GGTextSectionRange(uint64_t header, uint64_t* outStart, uint64_t* 
 // [v15.6] 判据收紧：只认 `adr x1`（旧实现任何 Rd 都收），且必须向前引用 + 紧随 mov x2,sp。
 static BOOL H5GGHasInternalAdr(uint64_t entry, uint64_t textStart, uint64_t textSize)
 {
-    if (!entry || entry + 0x40 > textStart + textSize) return NO;
+    // [v15.9] 收紧边界：循环内最远读 base+k+12，必须整段落在 __text 内，
+    // 否则候选落在段尾时会读到不可映射页 → EXC_BAD_ACCESS 崩溃。
+    if (!entry || entry < textStart || entry + 0x40 + 16 > textStart + textSize) return NO;
     const uint8_t* base = (const uint8_t*)(uintptr_t)entry;
     for (uint64_t k = 0; k < 0x40; k += 4) {
         uint32_t w = *(const uint32_t*)(base + k);
