@@ -100,7 +100,7 @@ PLIST
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 16.1.0-studio
+Version: 0.0.1
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
@@ -109,9 +109,9 @@ Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib" "$MS/H5GG.dylib"
 chmod 0644 "$MS/H5GG.plist"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb"

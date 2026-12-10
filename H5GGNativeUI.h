@@ -981,7 +981,42 @@ static dispatch_queue_t H5GGSearchQueue(void)
     self.codeView.tag = 40;
     [self.scroll addSubview:self.codeView];
 
-    [self log:@"步骤：选 Lua 版本 → 初始化 → 扫描状态 → 设置State → 验证 → 执行"];
+    [self log:@"步骤：初始化 → 扫描 → 验证 已改为全自动，等待自动桥接…"];
+    // [v16.3] 全自动桥接：仿参考源码 autoboot，进入本页即自动 init→scan→bind，
+    // 无需手动点按钮。桥接内部已用 type(game)==table 选真主状态并排首位。
+    [self autoBootstrapBridge];
+}
+
+// [v16.3] 后台自动完成 Lua 桥接全流程；失败静默，只执行一次。
+- (void)autoBootstrapBridge {
+    if (!h5gg) return;
+    static BOOL booted = NO;
+    if (booted) return;
+    booted = YES;
+    __weak H5GGBridgeVC* ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [h5gg luaBridgeSetVersion:@"5.2"];
+        BOOL ok = [h5gg luaBridgeInit:@"auto"];
+        if (!ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [ws log:@"自动桥接：函数解析失败"]; });
+            return;
+        }
+        NSDictionary* st0 = [h5gg luaBridgeStatus];
+        if ([st0[@"state"] isEqualToString:@"0x0"] || [st0[@"candidates"] integerValue] == 0) {
+            [h5gg luaBridgeScan:16];
+        }
+        NSDictionary* st = [h5gg luaBridgeStatus];
+        NSString* state = st[@"state"] ?: @"0x0";
+        if (![state isEqualToString:@"0x0"]) [h5gg luaBridgeSetState:state];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            H5GGBridgeVC* ss = ws; if (!ss) return;
+            [ss log:[NSString stringWithFormat:@"✓ 自动桥接完成：能力 %@ · 来源 %@ · state %@",
+                     st[@"capabilities"] ?: @"0/3", st[@"symbolSource"] ?: @"?", state]];
+            ss.stateField.text = state;
+            [ss refresh];
+        });
+    });
 }
 
 - (void)verTapped:(H5GGChip*)c {

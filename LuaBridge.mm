@@ -927,33 +927,22 @@ static uint64_t H5GGFindSkyStateDirect(uint64_t header, uint64_t singletonRva, u
 //   lua_getglobal 0x2D75844 : ldr x8,[x0,#0x18] / ldr x0,[x8,#0x38]
 //   lua_pcallk 0x2D76880 : ldr x9,[x19,#0x38]（stack） / ldr/str [x19,#0x78]（errorJmp）
 // 与上游 5.2.4 相比：删除了 lu_byte status 字段，其后所有成员整体前移 8 字节。
+// [v16.2] 用参考源码 FloatingWindowDylib.mm 的权威布局（带 static_assert）。
+// 之前这里凭空多塞了 endCi/baseCi 两个字段，把 stackSize 挤到 +0x50，
+// 与真实布局（stackSize @ +0x40）冲突 —— 这是「2243 个强候选全被否掉」的元凶。
 typedef struct _H5GGLuaStateProbe {
     uint64_t next;          // +0x00
     uint8_t  tt;            // +0x08  LUA_TTHREAD = 8
     uint8_t  marked;        // +0x09
-    uint8_t  _pad0[6];      // +0x0A..0x0F
+    uint8_t  status;        // +0x0A
+    uint8_t  _pad0[5];      // +0x0B..0x0F
     uint64_t top;           // +0x10  StkId top
     uint64_t global;        // +0x18  global_State *l_G
     uint64_t callInfo;      // +0x20  CallInfo *ci
-    uint64_t savedpc;       // +0x28
+    uint64_t oldPC;         // +0x28
     uint64_t stackLast;     // +0x30  StkId stack_last
     uint64_t stack;         // +0x38  StkId stack
-    uint64_t endCi;         // +0x40
-    uint64_t baseCi;        // +0x48
-    int32_t  stackSize;     // +0x50  int stacksize（不是 +0x40！）
-    int32_t  sizeCi;        // +0x54
-    uint16_t nCcalls;       // +0x58
-    uint16_t baseCcalls;    // +0x5A
-    uint8_t  hookmask;      // +0x5C
-    uint8_t  allowhook;     // +0x5D
-    uint8_t  _pad1[2];      // +0x5E..0x5F
-    int32_t  basehookcount; // +0x60
-    int32_t  hookcount;     // +0x64
-    uint64_t lGtValue;      // +0x68  TValue l_gt
-    uint32_t lGtTt;         // +0x70
-    uint32_t _pad2;         // +0x74
-    uint64_t errorJmp;      // +0x78  struct lua_longjmp *
-    uint64_t errfunc;       // +0x80  ptrdiff_t
+    int32_t  stackSize;     // +0x40  int stacksize
 } H5GGLuaStateProbe;
 
 // Sky 在 global_State 里追加的两个字段已在文件上方定义（H5GG_GS_*）
@@ -987,6 +976,40 @@ static BOOL H5GGGlobalLooksLikeLua(uint64_t g, mach_port_t port)
         if (H5GGReadMem(port, reg + 8, &tt, 1) && tt == H5GG_LUA_TTABLE) return YES;
     }
     return NO;
+}
+
+// [v16.2] 完全复刻参考源码 FloatingWindowDylib.mm 的 ValidateLuaMainState（9 项精确校验）。
+// 这是「源码只改 RVA 就能用、本桥接却总失败」的核心差异：
+// 旧代码用 tt==8 + 松散栈关系，2243 个假候选能通过预筛却全被否掉；
+// 参考版用 stackSize + stackLast 精确等式 + mainthread==candidate + version 地址精确匹配，
+// 几乎零误判。expectedVersionAddress = header + versionRVA（新版 0x3D44D08）。
+static uint32_t H5GGValidateLuaMainState(uint64_t candidate, uint64_t header,
+                                          uint64_t versionRva, mach_port_t port)
+{
+    H5GGLuaStateProbe st = {0};
+    if ((candidate & 7) || !H5GGReadMem(port, candidate, &st, sizeof(st))) return 1;
+    if (st.tt != H5GG_LUA_TTHREAD) return 2;
+    if (st.stackSize < 20 || st.stackSize > 1024 * 1024) return 3;
+    const uint64_t kTValue = 16, kExtra = 5;
+    if (!st.global || !st.stack || !st.top || !st.stackLast || !st.callInfo ||
+        st.stack > st.top ||
+        st.top > st.stackLast + kExtra * kTValue ||
+        st.stackLast < st.stack) return 4;
+    uint64_t expectedStackLast = st.stack +
+        (uint64_t)(st.stackSize - (int32_t)kExtra) * kTValue;
+    if (st.stackLast != expectedStackLast) return 5;
+    if (!H5GGRegionHasProtection(st.global, VM_PROT_READ) ||
+        !H5GGRegionHasProtection(st.stack, VM_PROT_READ | VM_PROT_WRITE) ||
+        !H5GGRegionHasProtection(st.callInfo, VM_PROT_READ)) return 6;
+    uint64_t mainThread = 0, versionAddr = 0;
+    double version = 0.0;
+    if (!H5GGReadMem(port, st.global + H5GG_GS_MAINTHREAD_OFF, &mainThread, 8) ||
+        !H5GGReadMem(port, st.global + H5GG_GS_VERSION_OFF, &versionAddr, 8) ||
+        !versionAddr || !H5GGReadMem(port, versionAddr, &version, 8)) return 7;
+    if (mainThread != candidate) return 8;
+    uint64_t expectedVersionAddr = header + versionRva;
+    if (versionAddr != expectedVersionAddr || version != 502.0) return 9;
+    return 0;   // 完全通过
 }
 
 // [v15.5] lua_State 判定重写：只用「反汇编实证过」的字段 + 结构不变式。
@@ -1288,83 +1311,90 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     if (maxStates <= 0) maxStates = 16;
     if (maxStates > 4096) maxStates = 4096;
 
-    // [v15.7] game 单例直链：两版本通用，且不再限于 0.16.2。
-    // 对 0.16.8 主二进制反汇编实证：单例 slot(0x55CFB50) 与 lua 字段(0x7CF8) 和 0.16.2
-    // 完全一致。v15.3~v15.6 用 versionRVA==0x3B931F8 做门槛，把 0.16.8 挡在直链之外，
-    // 只能做 1.5GB 盲扫 —— 这是「对方成品能用、本代码不行」的确切原因。
-    // 直链命中后**不直接返回**，放入候选首位并继续走下面的执行自检，避免误绑。
-    // 直链读的是自身进程 dyld image + 自身内存，仅注入模式有效；跨进程模式走盲扫。
-    uint64_t header = (_port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
-    uint64_t direct = header ? H5GGFindSkyStateDirect(header, kSkySingletonRva, kSkyLuaStateOffset) : 0;
-    if (direct) {
-        [_candidates addObject:@(direct)];
-        gH5GGDiag = [NSString stringWithFormat:@"%@ direct=0x%llX", gH5GGDiag ?: @"", direct];
-    }
-
     mach_port_t port = _port;
-    mach_vm_address_t address = 0;
-    uint64_t bytesSeen = 0, bytesProbed = 0, strongHits = 0;
-    // [v16.0] 预算从 1.5GB 降回 384MB：1.5GB 在游戏运行时逐段 mach_vm_read 会在
-    // 后台线程长时间抢占内存带宽，用户感知为「初始化后卡住/游戏卡顿」，甚至被
-    // 系统看门板杀掉。真正的主 lua_State 通常在堆前部，384MB 足够覆盖；
-    // 且单例直链（若有）已排在候选首位，不必扫满 1.5GB。
-    const uint64_t kBudgetBytes = 384ULL << 20;
-    const size_t kChunk = 1 << 20;
-    const size_t kOverlap = 0x60;       // 让跨块的 lua_State 也能被完整看到
+    uint64_t versionRva = [_offsets[@"versionRVA"] unsignedLongLongValue];
+    if (!versionRva) versionRva = kSkyActiveVersionRva;
 
-    NSMutableData* chunkData = [NSMutableData dataWithLength:kChunk + kOverlap];
-    uint8_t* buf = (uint8_t*)chunkData.mutableBytes;
-
-    // 扫描可读/可写的数据段区域（跳过 __TEXT 执行段）
-    while (_candidates.count < (NSUInteger)maxStates && bytesProbed < kBudgetBytes) {
-        // 关键 bug（v11）：count / object 在循环外只初始化一次，
-        // 第一次调用后 count 会被内核改写，后面每次都传错长度 → 只扫到第一个 region。
-        vm_region_basic_info_data_64_t info;
-        memset(&info, 0, sizeof(info));
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        mach_vm_size_t size = 0;
-
-        kern_return_t kr = mach_vm_region(port, &address, &size,
-                                          VM_REGION_BASIC_INFO_64,
-                                          (vm_region_info_t)&info, &count, &object);
-        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
-        if (kr != KERN_SUCCESS || size == 0) break;
-        bytesSeen += size;
-
-        BOOL usable = (info.protection & VM_PROT_READ) &&
-                      (info.protection & VM_PROT_WRITE);
-        // lua_State 只会出现在堆/数据段：超大映射（图形缓冲）跳过
-        if (usable && size >= 0x100 && size <= (2ULL << 30)) {
-            for (uint64_t off = 0; off + 0x60 <= size && bytesProbed < kBudgetBytes; ) {
-                size_t want = (size_t)MIN((uint64_t)(kChunk + kOverlap), size - off);
-                if (want < 0x60) break;
-                if (!H5GGReadMem(port, address + off, buf, want)) {
-                    off += MIN((uint64_t)kChunk, size - off);
-                    continue;
-                }
-                bytesProbed += want;
-
-                // 本地预筛：buf 已在手上，逐 8 字节看 tt，只有极少数才走系统调用校验
-                size_t limit = want - 0x60;
-                for (size_t k = 0; k <= limit; k += 8) {
-                    if (buf[k + 8] != H5GG_LUA_TTHREAD) continue;    // CommonHeader.tt @ +0x08
-                    uint64_t cand = address + off + k;
-                    if (cand & 7) continue;
-                    if (!H5GGStateHeaderLooksSane(buf + k, cand)) continue;
-                    strongHits++;
-                    if (!H5GGLooksLikeLuaState(cand, port)) continue;
-                    // [v15.6] 归一化到主状态：协程/子线程状态一律折算成 g->mainthread，
-                    // 避免「绑到协程」导致脚本看似执行成功却影响不到游戏逻辑。
-                    uint64_t mt = H5GGMainThreadOfState(cand, port);
-                    NSNumber* v = @(mt ? mt : cand);
-                    if (![_candidates containsObject:v]) [_candidates addObject:v];
-                    if (_candidates.count >= (NSUInteger)maxStates) break;
-                }
-                off += MIN((uint64_t)kChunk, size - off);
+    // [v16.2] game 单例直链，改用与参考源码一致的 9 项精确校验（stackSize/stackLast/
+    // mainthread==candidate/version 地址+502.0）。旧的 H5GGFindSkyStateDirect 用松散
+    // 校验，会误收假对象。这里直接复刻参考版：header+0x55CFB50 -> gameObject -> +0x7CF8 -> L。
+    uint64_t header = (port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
+    if (header) {
+        uint64_t slot = header + kSkySingletonRva;
+        uint64_t gameObject = 0, candidate = 0;
+        if (H5GGReadMem(port, slot, &gameObject, 8) && gameObject &&
+            H5GGReadMem(port, gameObject + kSkyLuaStateOffset, &candidate, 8) && candidate) {
+            if (H5GGValidateLuaMainState(candidate, header, versionRva, port) == 0) {
+                [_candidates addObject:@(candidate)];
+                gH5GGDiag = [NSString stringWithFormat:@"direct=0x%llX game=0x%llX", candidate, gameObject];
+            } else {
+                gH5GGDiag = @"direct rejected by strict validation";
             }
         }
-        address += size;
+    }
+
+    mach_vm_address_t address = 0;
+    uint64_t bytesSeen = 0, bytesProbed = 0, strongHits = 0;
+
+    // [v16.2] 彻底重写扫描算法，完全复刻参考源码 FindLuaMainState 的
+    // 「搜 version 指针反查 global_State」策略。旧算法逐 8 字节找 tt==8，
+    // 找到 2243 个假候选却被结构校验全否 → state=0x0。参考版直接搜
+    // g->version 里存的 expectedVersionAddress 指针值，命中即可反推出 g 和 mt，
+    // 再用 9 项精确校验确认 —— 这是「源码只改 RVA 就能用」的核心原因。
+    const uint64_t kChunk = 1 << 20;
+    const uint64_t kOverlap = 0x100;
+    uint64_t expectedVersionAddr = header ? header + versionRva : 0;
+
+    if (header && expectedVersionAddr) {
+        NSMutableData* chunkData = [NSMutableData dataWithLength:kChunk + kOverlap];
+        uint8_t* buf = (uint8_t*)chunkData.mutableBytes;
+        uint8_t firstByte = (uint8_t)(expectedVersionAddr & 0xFF);
+        uint8_t target[8]; memcpy(target, &expectedVersionAddr, 8);
+
+        while (_candidates.count < (NSUInteger)maxStates) {
+            vm_region_basic_info_data_64_t info;
+            memset(&info, 0, sizeof(info));
+            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t object = MACH_PORT_NULL;
+            mach_vm_size_t size = 0;
+            kern_return_t kr = mach_vm_region(port, &address, &size,
+                VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object);
+            if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+            if (kr != KERN_SUCCESS || size == 0) break;
+            bytesSeen += size;
+
+            BOOL usable = (info.protection & VM_PROT_READ) &&
+                          (info.protection & VM_PROT_WRITE);
+            if (usable && size >= 0x100 && size <= (4ULL << 30)) {
+                for (uint64_t off = 0; off < size && bytesProbed < (1536ULL<<20); ) {
+                    size_t want = (size_t)MIN((uint64_t)(kChunk + kOverlap), size - off);
+                    if (want < 8) break;
+                    if (!H5GGReadMem(port, address + off, buf, want)) { off += kChunk; continue; }
+                    bytesProbed += want;
+                    size_t scanEnd = want - 8;
+                    for (size_t k = 0; k <= scanEnd; k++) {
+                        if (buf[k] != firstByte) continue;
+                        if (memcmp(buf + k, target, 8) != 0) continue;
+                        uint64_t matchAddr = address + off + k;   // g->version 字段地址
+                        if (matchAddr < H5GG_GS_VERSION_OFF) continue;
+                        uint64_t g = matchAddr - H5GG_GS_VERSION_OFF;
+                        uint64_t mt = 0;
+                        if (!H5GGReadMem(port, g + H5GG_GS_MAINTHREAD_OFF, &mt, 8)) continue;
+                        strongHits++;
+                        if (H5GGValidateLuaMainState(mt, header, versionRva, port) != 0) continue;
+                        NSNumber* v = @(mt);
+                        if (![_candidates containsObject:v]) {
+                            [_candidates addObject:v];
+                            gH5GGDiag = [NSString stringWithFormat:@"%@ scan=g:0x%llX mt:0x%llX",
+                                gH5GGDiag ?: @"", g, mt];
+                        }
+                        if (_candidates.count >= (NSUInteger)maxStates) break;
+                    }
+                    off += kChunk;
+                }
+            }
+            address += size;
+        }
     }
 
     if (!_candidates.count) {
@@ -1396,6 +1426,13 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
 
     if (picked >= 0) {
         _luaState = [_candidates[(NSUInteger)picked] unsignedLongLongValue];
+        // [v16.3] 把执行自检确认的真主状态挪到候选首位。UI 一律取 candidateList.firstObject，
+        // 之前「扫描到 2 个候选却选了看不到 game 的第一个」就是因为真主状态排在后面。
+        if (picked > 0) {
+            NSNumber* winner = _candidates[(NSUInteger)picked];
+            [_candidates removeObjectAtIndex:(NSUInteger)picked];
+            [_candidates insertObject:winner atIndex:0];
+        }
         _lastError = @"";
         return 1;
     }
@@ -1403,6 +1440,11 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
         // 可执行但没看到 game：仍然绑定，让用户能跑不依赖 game 的脚本；
         // 错误字段如实说明，等进入场景后点「验证」即可转正。
         _luaState = [_candidates[(NSUInteger)fallback] unsignedLongLongValue];
+        if (fallback > 0) {
+            NSNumber* winner = _candidates[(NSUInteger)fallback];
+            [_candidates removeObjectAtIndex:(NSUInteger)fallback];
+            [_candidates insertObject:winner atIndex:0];
+        }
         _lastError = @"已绑定可执行状态，但 type(game) ≠ table（可能尚未进入场景）";
         return 1;
     }
@@ -1421,13 +1463,19 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
 
 // [v15.6] 在候选 state 上真实执行 `return type(game)`，返回结果字符串。
 // nil = 该状态不可执行；"table" = 确认为游戏主状态；其它 = 可执行但不是游戏状态。
+// [v16.5] 与参考源码 LuaStateHasGameGlobal 完全一致：用原生 lua_getglobal(L,"game")
+// + lua_type(L,-1) 判断，而不是 loadstring 自举脚本。这是「注入器能连、H5GG game=nil」
+// 的确切原因——loadstring 编译的 chunk 的 _ENV upvalue 有时看不到 game，
+// 但 lua_getglobal 直接查全局表一定能看到。
 - (NSString*)probeStateResult:(uint64_t)address
 {
     if (!address) return nil;
-    if (!_gettop || !_settop || !_tolstring || !_loadstring || (!_pcallk && !_pcall)) return nil;
+    if (!_gettop || !_settop) return nil;
     if (_port != mach_task_self()) return nil;
-    // 结构先行：明显不是 lua_State 的地址绝不去执行，避免在假状态上写内存崩溃
-    if (!H5GGLooksLikeLuaState(address, _port)) return nil;
+    uint64_t hdr = [self imageHeaderForIndex:-1];
+    uint64_t vr = [_offsets[@"versionRVA"] unsignedLongLongValue];
+    if (!vr) vr = kSkyActiveVersionRva;
+    if (hdr && H5GGValidateLuaMainState(address, hdr, vr, _port) != 0) return nil;
 
     void* L = (void*)(uintptr_t)address;
     __block NSString* out = nil;
@@ -1436,8 +1484,18 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
             @try {
                 int oldTop = _gettop(L);
                 if (oldTop < 0 || oldTop > 1000000) return;   // 畸形栈深度，直接放弃
+                // 首选：原生 getglobal + type（参考源码做法，最可靠）
+                if (_getglobal && _luaType) {
+                    _getglobal(L, "game");
+                    int ty = _luaType(L, -1);
+                    _settop(L, oldTop);
+                    out = (ty > 0) ? @"table" : @"nil";
+                    return;
+                }
+                // 兜底：无 getglobal 时用 loadstring 自举
+                if (!_tolstring || !_loadstring || (!_pcallk && !_pcall)) { _settop(L, oldTop); return; }
                 int st = _loadstring(L, "local ok,t=pcall(type,game); if ok then return t end; return 'ERR:'..tostring(t)");
-                if (st != 0) { _settop(L, oldTop); return; }  // 编译失败 = 不是可用状态
+                if (st != 0) { _settop(L, oldTop); return; }
                 st = (_luaVersion == 51 && _pcall) ? _pcall(L, 0, 1, 0)
                                                    : (_pcallk ? _pcallk(L, 0, 1, 0, NULL, NULL)
                                                               : _pcall(L, 0, 1, 0));
@@ -1466,16 +1524,25 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
 - (BOOL)setLuaState:(uint64_t)address
 {
     if (address == 0) { _luaState = 0; return YES; }
-    if (!H5GGLooksLikeLuaState(address, _port)) {
-        _lastError = [NSString stringWithFormat:@"地址 0x%llX 不符合 lua_State 结构特征", address];
-        return NO;
+    // [v16.4] 统一用参考源码的 9 项精确校验（与扫描/probe 一致）。
+    // 旧 H5GGLooksLikeLuaState 是松散判据，`H5GGMainThreadOfState` 会把 probe 已选对的
+    // 主状态再折算出另一个地址，导致「扫描选对→setState 又换成错的」。
+    uint64_t hdr = (_port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
+    uint64_t vr = [_offsets[@"versionRVA"] unsignedLongLongValue];
+    if (!vr) vr = kSkyActiveVersionRva;
+    if (hdr && H5GGValidateLuaMainState(address, hdr, vr, _port) == 0) {
+        _luaState = address;             // 已确认是主状态，不再折算
+        _lastError = @"";
+        return YES;
     }
-    // [v15.6] 手动填的若是一个协程，自动折算到主状态：协程与主状态共享 global_State，
-    // 但只有主状态能安全承载「从外部注入的整段脚本」。
-    uint64_t mt = H5GGMainThreadOfState(address, _port);
-    _luaState = mt ? mt : address;
-    _lastError = @"";
-    return YES;
+    // 严格校验失败：回退到结构校验（兼容手动填入的非精确地址），但不再折算线程
+    if (H5GGLooksLikeLuaState(address, _port)) {
+        _luaState = address;
+        _lastError = @"已设置（未通过 version 精确校验，执行可能不稳定）";
+        return YES;
+    }
+    _lastError = [NSString stringWithFormat:@"地址 0x%llX 不符合 lua_State 结构特征", address];
+    return NO;
 }
 
 - (BOOL)validateCurrentState
@@ -1717,6 +1784,22 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
     __block NSString* error = @"";
     dispatch_block_t work = ^{
         void* L = (void*)(uintptr_t)_luaState;
+        // [v16.5] 复刻参考源码 ExecuteLuaAsync 的 self-heal：在游戏线程上遍历候选，
+        // 用原生 getglobal(L,"game")+type 重新挑选能看到 game 的主状态并更新 gLuaState。
+        // 这是「注入器连得上、H5GG game=nil」的另一关键差异——游戏运行中会切换主状态，
+        // 缓存的 state 会失效，每次执行前重新校准才能一直命中真的那个。
+        if (_getglobal && _luaType && _gettop && _settop) {
+            for (NSNumber* num in _candidates) {
+                void* c = (void*)(uintptr_t)num.unsignedLongLongValue;
+                if (!c) continue;
+                int t0 = _gettop(c);
+                if (t0 < 0 || t0 > 1000000) continue;
+                _getglobal(c, "game");
+                int ty = _luaType(c, -1);
+                _settop(c, t0);
+                if (ty > 0) { L = c; _luaState = (uint64_t)(uintptr_t)c; break; }
+            }
+        }
         __block int oldTop = 0;
         @synchronized (self) {
         @try {
