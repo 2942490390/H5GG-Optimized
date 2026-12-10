@@ -71,21 +71,47 @@ else
 fi
 
 echo "==> 打包 deb"
-cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"
+# [v16.1] 关键修复：deb 必须同时携带 dylib + 注入 plist，并一起放进
+# /Library/MobileSubstrate/DynamicLibraries/，Substrate 才会按 Filter 把 dylib
+# 注入目标 App。v15.x~v16.0 的 deb 只把 dylib 放到 /usr/lib/ 且没有 plist，
+# 导致 Substrate 根本不注入任何进程 —— 表现为「卸载重装后游戏里完全没反应」。
+MS="$DEBDIR/Library/MobileSubstrate/DynamicLibraries"
+mkdir -p "$MS"
+cp "$OUT" "$MS/H5GG.dylib"
+cp "$OUT" "$DEBDIR/usr/lib/H5GG.dylib"   # 保留旧路径兼容
+cat > "$MS/H5GG.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Filter</key>
+    <dict>
+        <key>Bundles</key>
+        <array>
+            <string>com.netease.sky</string>
+            <string>com.tgc.sky</string>
+            <string>com.tgc.sky.ios</string>
+            <string>com.test.h5gg</string>
+        </array>
+    </dict>
+</dict>
+</plist>
+PLIST
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
 Name: H5GG Optimized (gglua + host Lua bridge)
-Version: 16.0.0-studio
+Version: 16.1.0-studio
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
 Description: H5GG v15.4 Studio - iOS mod engine. v15.4 fixes: bridge candidate sheet now scrollable with readable rows (16 lua_State candidates no longer overlap/clip); theme deep/light/system detection fixed (use main-screen trait, persist choice) and liquid-glass tab pill slides with spring animation; nearby-search sheet remembers only last nearby input (not the exact-search value) and is empty on first use; memory jump scrolls to highlighted base row with animation; script run page adds native file picker for device .js/.html; online-URL/HTML input switched to async native prompt (fix WebThread deadlock freeze/crash); HTML runs as full-window swap and the float ball is re-brought to front so long-press returns to main UI. v15: lua bridge auto-recovery for stripped games (disassembly signature validation of sky profile offsets against Sky-iOS-Gold arm64 - gettop/settop/type verified) fixes bridge init failure on 光遇; VansonMod-style native iOS system colors (systemBlue/orange/green + dynamic labels); fixed Liquid Glass lag (cached UIVisualEffect, removed animated aurora blobs, thin material); fixed page freeze; memory browser range unbounded (512 rows + infinite paging, no 22-row cap); tap address opens edit-value dialog for all types (no longer jumps to address); console error fixed (host-mode detection no longer relies on global gLuaConsole); float ball rewritten (weak-captured timer, no retain cycle/leak, long-press returns to main UI and fully closes HTML runner); v14: nearby search cross-type chaining fix, script editor input restored, JSContext main-thread guards, multi-type live values, compact UI, Sky event templates; v13 gglua/GameGuardian parity and TrollStore tipa kept.
 Section: Tweaks
 EOF
-chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib"
-dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"
+chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib" "$MS/H5GG.dylib"
+chmod 0644 "$MS/H5GG.plist"
+dpkg-deb -b -Zgzip "$DEBDIR" "$ROOT/build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb"
 
 file "$OUT"
 echo "构建完成:"
 echo "  dylib: $OUT"
-echo "  deb:   $ROOT/build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb"
+echo "  deb:   $ROOT/build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb"

@@ -8,26 +8,31 @@ liquid-glass, adaptive 7-tab workbench**, adds a **memory viewer**, **address fa
 Android GameGuardian-compatible Lua API (`gglua`), `hookLua`, and a **host Lua bridge** reproducing
 the Lua-executor technique found in reverse-engineered distribution dylibs.
 
-> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `16.0.0-studio`
+> Base: official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7.9 · Package version: `16.1.0-studio`
 
 ## Download
 
-Latest: **[v16.0.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v16.0.0-studio)**
+Latest: **[v16.1.0-studio](https://github.com/2942490390/H5GG-Optimized/releases/tag/v16.1.0-studio)**
 
 | File | Size | Note |
 |---|---|---|
-| [`com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.0.0-studio/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
-| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.0.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
-| [`TrollStore_H5GG_16.0.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.0.0-studio/TrollStore_H5GG_16.0.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
-| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.0.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
+| [`com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.1.0-studio/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb) | ~852 KB | jailbreak — `dpkg -i`, then respring |
+| [`H5GG.dylib`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.1.0-studio/H5GG.dylib) | 4.3 MB | drop-in to `/usr/lib/H5GG.dylib` (arm64, ldid-signed) |
+| [`TrollStore_H5GG_16.1.0.tipa`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.1.0-studio/TrollStore_H5GG_16.1.0.tipa) | 2.1 MB | TrollStore / 巨魔 — rebuilt from this dylib |
+| [`H5GG-Optimized-source.zip`](https://github.com/2942490390/H5GG-Optimized/releases/download/v16.1.0-studio/H5GG-Optimized-source.zip) | ~26 MB | complete source tree |
 
-MD5 / SHA-256 in `CHECKSUMS-16.0.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-16.0.md](FIXES-16.0.md)**
+MD5 / SHA-256 in `CHECKSUMS-16.1.0.txt` · API parity & internals: **[GG-LUA-API.md](GG-LUA-API.md)** · fix analysis: **[FIXES-16.1.md](FIXES-16.1.md)**
 
-## What's new in v16.0
+## What's new in v16.1
+
+- **Fixed "no reaction in-game / floating window won't open" for the jailbreak deb.** The deb shipped only `/usr/lib/H5GG.dylib` with **no injection plist** in `/Library/MobileSubstrate/DynamicLibraries/`, so Substrate never injected the dylib into the game — uninstall+reinstall made it worse by deleting any previously manual plist. The deb now installs dylib + plist together, with the Filter precisely targeting 光遇 (`com.netease.sky` / `com.tgc.sky` / `com.tgc.sky.ios`) instead of the unsafe wildcard `com.apple.UIKit` (which Tweak.mm's return-logic would suppress).
+- See [FIXES-16.1.md](FIXES-16.1.md). If it still doesn't appear, the report explains the two pieces of device info needed to pin down your exact injection setup.
+
+## What's new in v16.0 (superseded by v16.1)
 
 - **Fixed "init hangs/crashes" on 0.16.9 — RVA was never the problem.** All 5 core functions verified as unique signature hits matching the profile. Three real causes: (1) v15.9's `auto-relocated` scanned every image's `__text` synchronously on the main thread — removed; execution only needs 5 core functions obtained by the single-pass, bounds-checked signature healer. (2) `@catch` cannot trap EXC_BAD_ACCESS — a fake lua_State would crash the process; disassembly of `lua_version` pins `global_State->version` at **+0xF8** pointing to 502.0, so state validation now requires version≈502 + mainthread back-reference, making fake states virtually impossible. (3) Scan budget cut 1.5GB → 384MB to stop memory-bandwidth starvation.
 
-See [FIXES-16.0.md](FIXES-16.0.md) for full evidence.
+See [FIXES-16.1.md](FIXES-16.1.md) for full evidence.
 
 ## What's new in v15.9 (superseded by v16.0)
 
@@ -35,7 +40,7 @@ See [FIXES-16.0.md](FIXES-16.0.md) for full evidence.
 - **Strict 28-byte gettop signature** (uniquely matches both old and new binaries) replaced the loose check, and **dual-profile fallback** now binds each gettop offset to its matching profile — version and addresses can no longer mismatch.
 - **Cross-version anchor self-healing (`auto-relocated`)**: when both profiles fail, scan `__text` for the unique gettop hit and rebuild the whole API set by fixed relative offsets, so even a brand-new game version self-adapts instead of crashing.
 
-See [FIXES-16.0.md](FIXES-16.0.md) for the full root-cause analysis.
+See [FIXES-16.1.md](FIXES-16.1.md) for the full root-cause analysis.
 
 ## What's new in v15.8 (superseded by v15.9)
 
@@ -43,13 +48,13 @@ See [FIXES-16.0.md](FIXES-16.0.md) for the full root-cause analysis.
 - **No single-delta shortcut.** The version anchor's delta (`0xD3950`) differs from the function family's (`0x84704`), proving interspersed data — so the anchor was measured independently rather than shifted with the rest.
 - **Self-healing retained.** Signature-based relocation, the game-singleton direct chain, execution self-test, and the Lua bootstrap chain all remain; 5 core functions still auto-relocate on future version drift.
 
-See [FIXES-16.0.md](FIXES-16.0.md) for the full disassembly evidence.
+See [FIXES-16.1.md](FIXES-16.1.md) for the full disassembly evidence.
 
 ## What's new in v15.7 (superseded by v15.8)
 
 - **Root cause of "everything unusable" on 0.16.8: the game-singleton direct chain was gated to 0.16.2 only.** Disassembly of the 0.16.8 main binary (`Sky-iOS-Gold`) proves the singleton slot (`0x55CFB50`) and the in-instance lua_State field (`0x7CF8`) are **identical** to 0.16.2 — only the Lua function family shifted +0xF510 and the version anchor changed. v15.3–v15.6 hard-gated the direct chain behind `versionRVA == 0x3B931F8`, so 0.16.8 never took it and fell back to a 1.5GB heap scan full of false positives. That is exactly why a stock dylib worked while this bridge did not.
 - **Direct chain restored and made version-independent.** Injection mode now always attempts `[[base+0x55CFB50] + 0x7CF8]` first, including the pure-signature `auto` path users actually call. The hit is still verified by `pcall(type, game) == table` before binding, so a bogus singleton cannot slip through. `diag` now reports `direct=0x...`.
-- See [FIXES-16.0.md](FIXES-16.0.md) for the full evidence chain.
+- See [FIXES-16.1.md](FIXES-16.1.md) for the full evidence chain.
 
 ## What's new in v15.6 (superseded by v15.7)
 
@@ -59,7 +64,7 @@ See [FIXES-16.0.md](FIXES-16.0.md) for the full disassembly evidence.
 - **Bind only after actually running something.** Each candidate executes `pcall(type, game)` on the game thread: `table` → confirmed main state; `nil` (pre-scene) → still bound with an honest warning; failure → next candidate. `validateCurrentState` uses the same test instead of silently passing.
 - **Honest metrics + chain diagnostics.** The old `核心 2/7 · 函数 2/12` made working builds look broken. The header now reads `能力 3/3（执行✓ 读全局✓ 调用✓）`, and a `diag` line exposes `hdr` / `__text` range / per-signature hit counts / final mask, plus a `state 自检` line per candidate — one screenshot is enough to tell "locate failed" from "scan failed" from "execute failed".
 
-See [FIXES-16.0.md](FIXES-16.0.md) for the full disassembly evidence and the three root causes.
+See [FIXES-16.1.md](FIXES-16.1.md) for the full disassembly evidence and the three root causes.
 
 
 ## What's new in v15.5 (superseded by v15.6)
@@ -316,7 +321,7 @@ sequence). See [LUA_BRIDGE_ANALYSIS.md §10](LUA_BRIDGE_ANALYSIS.md) for the ful
 >
 > ```bash
 > ./build_ios.sh          # build/H5GG.dylib
-> ./build_trollstore.sh   # build/TrollStore_H5GG_16.0.0.tipa (re-signs app + swaps dylib)
+> ./build_trollstore.sh   # build/TrollStore_H5GG_16.1.0.tipa (re-signs app + swaps dylib)
 > ```
 
 ## h5gg-official-plugin [h5frida](/examples-h5frida)
@@ -354,7 +359,7 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 
 `H5GGNativeUI.h` is included into `Tweak.mm` (single translation unit) and needs no separate compilation entry.
 
-Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb`.
+Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb`.
 
 ---
 
@@ -363,12 +368,12 @@ Produces `build/H5GG.dylib` (arm64, ldid-signed) and `build/com.test.h5gg.optimi
 | File | Description |
 |---|---|
 | `build/H5GG.dylib` | arm64 iOS dynamic library, ldid-signed, 4.2 MB — contains all APIs + Studio UI |
-| `build/com.test.h5gg.optimized_16.0.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
-| `build/TrollStore_H5GG_16.0.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
+| `build/com.test.h5gg.optimized_16.1.0-studio_iphoneos-arm.deb` | tweak package (~845 KB), installs to `/usr/lib/H5GG.dylib` |
+| `build/TrollStore_H5GG_16.1.0.tipa` | TrollStore / 巨魔 package, rebuilt from the current dylib |
 | `H5GG-Optimized-source.zip` | complete source archive (in parent workspace), ~41 MB |
-| `CHECKSUMS-16.0.0.txt` | MD5 / SHA-256 of all four packages |
+| `CHECKSUMS-16.1.0.txt` | MD5 / SHA-256 of all four packages |
 | `GG-LUA-API.md` | gglua ↔ GameGuardian parity table + game-hook analysis |
-| `FIXES-16.0.md` | v15 root-cause write-up for every reported bug |
+| `FIXES-16.1.md` | v15 root-cause write-up for every reported bug |
 
 ---
 

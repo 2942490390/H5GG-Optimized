@@ -11,7 +11,7 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-VER="${H5GG_VERSION:-16.0.0}"
+VER="${H5GG_VERSION:-16.1.0}"
 APP_SRC="$ROOT/appstand/H5GGApp_layout/Applications/h5ggapp.app"
 STAGE="$ROOT/build/trollstore"
 PAYLOAD="$STAGE/Payload"
