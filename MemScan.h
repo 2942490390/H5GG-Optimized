@@ -704,7 +704,7 @@ public:
     }
 
     // [v13] 对外暴露的最小面：精炼扫描 / 目标 task / 分配内存页
-    //   gglua 的 refineNumber、allocatePage 需要这几个入口，但不想把
+    //   对外提供精炼扫描入口，但不把
     //   ScanAgain / task 这些内部成员直接公开。
     void JJRefineMemory(AddrRange range, const void* target, int type)
     {

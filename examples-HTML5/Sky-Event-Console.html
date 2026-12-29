@@ -6,7 +6,7 @@
 
   重要：
   1) game 是宿主游戏(光·遇)自己的 Lua 全局，必须用 h5gg.luaBridgeExec 在
-     游戏 lua_State 中执行；不能用 doLuaString/gg.*（那是独立 Lua 引擎，没有 game）。
+     游戏 lua_State 中执行；必须通过 luaBridge* 接口，独立 Lua VM 中看不到 game。
   2) H5GG 必须注入在游戏进程内（同地址空间），跨进程执行会返回错误。
   3) luaBridgeExec 每次调用是独立 chunk，local 变量不跨调用保留；
      分步操作请用全局 _G.__e（本页「分步模式」已处理）。

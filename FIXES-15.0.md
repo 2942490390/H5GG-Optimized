@@ -140,7 +140,7 @@ runloop → timer → block → self 形成强引用环，悬浮球永不释放�
 - **指针链三段式**：动态识别模块名 + 模块基址 + 偏移（`moduleBase` / `moduleOffset`）；
 - 邻近搜索跨类型链式修复（`ScanMatches` region 相对偏移）；
 - 脚本页输入框恢复、JSContext 主线程加固、紧凑 UI、光遇事件模板（1337 事件中抽取 25 个）；
-- v13 的 gglua ↔ GameGuardian API 对齐、原生液态玻璃 Tab、巨魔 tipa 重打包。
+- 原生液态玻璃 Tab、巨魔 tipa 重打包。
 
 ---
 

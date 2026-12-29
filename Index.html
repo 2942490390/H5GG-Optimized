@@ -402,15 +402,12 @@ body.dim .app{filter:brightness(.45)}
     var t0 = Date.now();
     try {
       if (lang === 'lua') {
-        var ok = h5gg.doLuaString(src);
-        var err = '';
-        try { err = h5gg.luaLastError() || ''; } catch (e2) { err = ''; }
-        if (ok) {
-          if (err.length) log(err, 'warn');
+        var err = h5gg.luaBridgeExec(src) || '';
+        if (!err.length) {
           log('完成 · ' + (Date.now() - t0) + ' ms', 'ok');
           toast('执行成功', 'ok');
         } else {
-          log(err.length ? err : '执行失败（无错误信息）', 'err');
+          log(err, 'err');
           toast('执行失败', 'err');
         }
       } else {
@@ -608,7 +605,7 @@ body.dim .app{filter:brightness(.45)}
     { sig: 'h5gg.editAll(value, type)', desc: '把当前结果全部写成同一个值' },
     { sig: 'h5gg.clearResults()', desc: '清空结果集（重新开始搜索）' },
     { sig: 'h5gg.setTargetProc(pid)', desc: '切换目标进程' },
-    { sig: 'h5gg.doLuaString(code)', desc: '在内嵌 Lua 引擎执行代码' },
+    { sig: 'h5gg.luaBridgeExec(code)', desc: '在游戏宿主 Lua 环境执行代码' },
     { sig: 'h5gg.setFloatTolerance("0.01")', desc: '浮点误差' },
     { sig: 'h5gg.listScriptFiles()', desc: '列出 Documents 下的脚本' },
     { sig: 'h5gg.readTextFile(name) / writeTextFile(name, text)', desc: '脚本文件读写' }

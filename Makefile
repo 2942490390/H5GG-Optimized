@@ -15,7 +15,6 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = H5GG
 
-# gglua.mm 已由 Tweak.mm 末尾 #include（避免头文件中 @implementation 重复定义）
 # 新增 Lua 5.3.6 引擎源码
 H5GG_FILES = Tweak.mm \
              lua-src/lapi.c lua-src/lauxlib.c lua-src/lbaselib.c lua-src/lbitlib.c \

@@ -398,15 +398,12 @@ body.dim .app{filter:brightness(.45)}
     var t0 = Date.now();
     try {
       if (lang === 'lua') {
-        var ok = h5gg.doLuaString(src);
-        var err = '';
-        try { err = h5gg.luaLastError() || ''; } catch (e2) { err = ''; }
-        if (ok) {
-          if (err.length) log(err, 'warn');
+        var err = h5gg.luaBridgeExec(src) || '';
+        if (!err.length) {
           log('Done · ' + (Date.now() - t0) + ' ms', 'ok');
           toast('Executed', 'ok');
         } else {
-          log(err.length ? err : 'Execution failed (no message)', 'err');
+          log(err, 'err');
           toast('Failed', 'err');
         }
       } else {
@@ -600,7 +597,7 @@ body.dim .app{filter:brightness(.45)}
     { sig: 'h5gg.editAll(value, type)', desc: 'Write the same value to all results' },
     { sig: 'h5gg.clearResults()', desc: 'Clear result set (start over)' },
     { sig: 'h5gg.setTargetProc(pid)', desc: 'Switch target process' },
-    { sig: 'h5gg.doLuaString(code)', desc: 'Run code in embedded Lua engine' },
+    { sig: 'h5gg.luaBridgeExec(code)', desc: 'Run code in host game Lua state' },
     { sig: 'h5gg.setFloatTolerance("0.01")', desc: 'Float tolerance' },
     { sig: 'h5gg.listScriptFiles()', desc: 'List scripts in Documents' },
     { sig: 'h5gg.readTextFile(name) / writeTextFile(name, text)', desc: 'Read / write script files' }

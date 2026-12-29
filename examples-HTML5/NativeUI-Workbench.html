@@ -48,14 +48,6 @@
   <div class="row"><button class="p" onclick="run()">执行 Lua</button></div>
 </div>
 
-<div class="card">
-  <div class="a2" style="font-weight:bold;margin-bottom:6px">gglua 引擎</div>
-  <div class="row">
-    <button class="p" onclick="doLua()">doLuaString</button>
-    <button class="d" onclick="hook()">hookLua 示例</button>
-  </div>
-</div>
-
 <div id="log">// log…\n</div>
 
 <script>
@@ -65,14 +57,6 @@ function full(b){ h5gg.setWindowFullscreen(b); L('setWindowFullscreen('+b+')'); 
 function resetWin(){ h5gg.resetWindow(); L('resetWindow()'); }
 function query(){ L('getWindowRect = '+JSON.stringify(h5gg.getWindowRect())); }
 function run(){ L('luaConsoleExec => '+h5gg.luaConsoleExec(document.getElementById('code').value)); }
-function doLua(){
-  var ok = h5gg.doLuaString("print('gg.version=' .. gg.version())");
-  L('doLuaString ok='+ok+' err='+h5gg.luaLastError());
-}
-function hook(){
-  var ok = h5gg.hookLua('testHook', function(a,b){ L('Lua called JS testHook '+a+' '+b); });
-  L('hookLua ok='+ok);
-}
 query();
 </script>
 </body>

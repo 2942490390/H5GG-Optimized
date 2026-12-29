@@ -61,19 +61,10 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
 -(long)getResultsCount;
 -(void)clearResults;
 
-// GameGuardian Lua API 的 JS 别名
+// 内存搜索结果集 JS 接口
 -(long)getResultCount;
 -(int)setRanges:(int)mask;
 -(int)getRanges;
-
-// hookLua：把 JS 回调挂到 Lua 全局函数（与 gg.hookLua 等价）
-JSExportAs(hookLua, -(BOOL)hookLua:(NSString*)functionName callback:(JSValue*)callback);
-JSExportAs(unhookLua, -(BOOL)unhookLua:(NSString*)functionName);
-
-// 执行 Lua 脚本
-JSExportAs(doLuaString, -(BOOL)doLuaString:(NSString*)code);
-JSExportAs(doLuaFile, -(BOOL)doLuaFile:(NSString*)path);
--(NSString*)luaLastError;
 
 -(NSArray*)getLocalScripts;
 JSExportAs(pickScriptFile, -(void)pickScriptFile:(JSValue*)callback withTypes:(JSValue*)types);
@@ -90,7 +81,6 @@ JSExportAs(makeTweak, -(NSString*)makeTweak:(NSString*)icon with:(NSString*)html
 // ============================================================
 // 宿主 Lua 桥接器 (Host Lua Bridge) —— 复刻 Sky Lua Console dylib 的
 // 「定位宿主进程 lua_State + 解析 Lua C API + 直接在游戏 Lua 环境执行脚本」机制。
-// 与内嵌的 gg.* 引擎（doLuaString 等）是两套独立的执行器。
 // ============================================================
 JSExportAs(luaBridgeInit, -(BOOL)luaBridgeInit:(NSString*)profile);
 JSExportAs(luaBridgeSetVersion, -(BOOL)luaBridgeSetVersion:(NSString*)ver);
@@ -173,7 +163,6 @@ JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString
 @property BOOL firstSearchDone;
 @property pid_t targetpid;
 @property task_port_t targetport;
-// [v0.0.1] gglua 内嵌引擎已移除；宿主 Lua 桥接见 hostLuaBridge
 
 // 全局搜索配置（设置页写入，搜索页留空时回退使用）
 @property (copy) NSString* globalRangeFrom;
@@ -959,16 +948,6 @@ static volatile int gH5GGPtrScanCancel = 0;
 -(long)getResultCount { return (long)self.engine->getResultsCount(); }
 -(int)setRanges:(int)mask { self.engine->SetRanges((uint64_t)mask); return mask; }
 -(int)getRanges { return (int)self.engine->GetRanges(); }
-
-// [v0.0.1] gglua 已移除：保留 JS 接口桩，避免旧脚本调用崩溃，统一转宿主桥接
--(BOOL)hookLua:(NSString*)functionName callback:(JSValue*)callback { (void)functionName; (void)callback; return NO; }
--(BOOL)unhookLua:(NSString*)functionName { (void)functionName; return NO; }
--(BOOL)doLuaString:(NSString*)code { return [[self hostLuaBridge] executeCode:code].length == 0; }
--(BOOL)doLuaFile:(NSString*)path {
-    NSString* code = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    return code.length ? [self doLuaString:code] : NO;
-}
--(NSString*)luaLastError { return @""; }
 
 -(int)editAll:(NSString*)value param3:(NSString*)type
 {

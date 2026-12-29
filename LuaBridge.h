@@ -3,7 +3,7 @@
 //  H5GG 宿主 Lua 桥接器 (Host Lua Bridge)
 //
 //  原理来源：对 Sky Lua Console dylib 的反汇编分析（详见 LUA_BRIDGE_ANALYSIS.md）
-//  与 gglua.mm 的「内嵌 Lua 5.3.6 引擎」不同，本模块复刻的是另一套机制：
+//  本模块复刻的机制如下：
 //    1) 不自带 Lua VM，而是定位宿主进程内已存在的 lua_State；
 //    2) 解析宿主内嵌 Lua 引擎的 C API 函数指针（dlsym 或 profile 偏移）；
 //    3) 直接在该 lua_State 上 loadstring + pcall 执行脚本；

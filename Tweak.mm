@@ -731,4 +731,3 @@ static void __attribute__((constructor)) _init_()
     }
 }
 
-// [v0.0.1] 已移除 gglua 内嵌 Lua 兼容层；宿主 Lua 桥接由 LuaBridge.mm 独立提供

@@ -202,8 +202,7 @@ cell 内部 frame 同步上移收紧，深浅色仍走 WCAG 自适应前景色�
 
 ### 与宿主桥接的关系
 
-`gglua` 是独立 Lua 5.3 VM + `gg.*` 内存 API；光遇注入是**游戏内 Lua VM** 的桥。
-两者互补：改游戏逻辑用 `gg.hostLua*` / `hookLua`，搜改数值用 `gg.*`。
+宿主 Lua 桥接直接在**游戏内 Lua VM** 执行脚本，与内存搜索引擎配合使用。
 v13 已把它的 `lua_State` 校验思路搬进 `LuaBridge.mm` 的 `probeStateLayout:`。
 
 ### v14 事件模板重建
@@ -224,7 +223,6 @@ e:Start()
 
 ## 8. 其它保持不变
 
-- gglua ↔ Android GameGuardian API 对齐（v13）。
 - 原生液态玻璃 Tab、深浅色 WCAG 对比度（v12/v13）。
 - 巨魔 `.tipa` 由当前 dylib 重打包重签（v13）：v14 tipa 内 dylib MD5 与独立 dylib 一致。
 - 崩溃主线程 marshal、符号表可读性校验、Lua 调用主线程串行（v12/v13）。

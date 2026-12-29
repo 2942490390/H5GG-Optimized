@@ -113,7 +113,6 @@ static UIWindow* gLuaConsoleWindow = nil;
         self.outputView.text = @"";
         [self addSubview:self.outputView];
 
-        // [v0.0.1] gglua 已移除，控制台直接走宿主 Lua 桥接
     }
     return self;
 }
@@ -227,7 +226,6 @@ static UIWindow* gLuaConsoleWindow = nil;
         if (err.length) [self appendLine:err isError:YES];
         else [self appendLine:@"宿主 Lua 执行成功" isError:NO];
     } else {
-        // [v0.0.1] gglua 已移除，仅保留宿主桥接
         [self appendLine:@"宿主 Lua 桥接未就绪（请先初始化桥接并绑定 lua_State）" isError:YES];
     }
 }
@@ -297,7 +295,6 @@ NSString* H5GGLuaConsoleExec(NSString* code)
     NSDictionary* st = [h5gg luaBridgeStatus];
     if ([[st objectForKey:@"functionsReady"] boolValue])
         return [h5gg luaBridgeExec:code] ?: @"";
-    // [v0.0.1] gglua 已移除：无宿主桥接时如实提示
     return @"宿主 Lua 桥接未就绪（请先初始化桥接并绑定 lua_State）";
 }
 

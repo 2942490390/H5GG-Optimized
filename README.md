@@ -10,7 +10,7 @@ An iOS mod engine based on official [H5GG/H5GG](https://github.com/H5GG/H5GG) v7
 reverse pointer-chain scanner, **host Lua bridge** for injected games, and the original
 **「制作 dylib 插件」** button.
 
-**The embedded `gglua` engine has been removed.** Lua execution goes exclusively through the
+**The embedded Lua engine has been removed.** Lua execution goes exclusively through the
 host Lua bridge (`h5gg.luaBridge*`), which runs scripts against the target game's own `lua_State`.
 
 ## Download
@@ -35,7 +35,7 @@ Uninstall the previous version before installing.
 - **Theme system fixed.** Dark / Light / Follow-System now use explicit colors instead of system dynamic colors (manual selection actually takes effect), **Light theme is pure white**, and switching animates with a cross-fade transition.
 - **Nearby search keeps exact-search results.** Restored the original behavior: old results near a new hit are merged back into the result set instead of being discarded.
 - **Settings button layout fixed.** Button rows are computed from the actual button count so the added button no longer overlaps or clips 「清空收藏」.
-- **`gglua` removed.** `gglua.mm`, `gglua.h`, `lua-src/` and `GGLuaEngine` are gone; JS `doLuaString`/`hookLua` remain as harmless stubs. Host Lua bridge (`LuaBridge.mm`) is retained with all fixes: version-pointer scan + 9-point state validation, native `getglobal`+`type` game check, per-execution state self-heal, auto-bootstrap on entering the Bridge tab, and correct 0.16.9 RVA.
+- **Embedded Lua engine removed.** Only the host Lua bridge (`LuaBridge.mm`) remains, with version-pointer scan + 9-point state validation, native `getglobal`+`type` game check, per-execution state self-heal, auto-bootstrap on entering the Bridge tab, and correct 0.16.9 RVA.
 
 ## Native UI — 7-tab adaptive workbench
 

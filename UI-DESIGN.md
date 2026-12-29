@@ -72,10 +72,10 @@ UIWindow (FloatWindow, windowLevel = Alert-1)
 | `getValue` / `setValue` | 搜索页结果表（点击行 → 填入新值 → 写入选中） |
 | `getResults` | 搜索页结果表（最多展示 300 条） |
 | 宿主 Lua 桥接（`luaBridge*` 全套） | 桥接页（按钮流程 + 代码框 + 事件模板） |
-| `doLuaString` / `gg.*` 脚本 | 脚本页（内嵌 H5 菜单，完整 JS API） |
+| `luaBridgeExec` / `luaConsoleExec` | 脚本页与原生 Lua 控制台（宿主游戏 Lua 环境） |
 | 原生 Lua 控制台（`print` 捕获、双模式） | 控制台页；另保留 `h5gg.showLuaConsole()` 独立浮窗 |
 | `setWindowScale` / `setWindowFullscreen` / `resetWindow` / 主题 | 设置页 + 标题栏 `▢` 按钮 + JS API |
-| `hookLua` / 批量读写 / gglua 59 函数 | 引擎层保留，脚本页经 `h5gg.*` / `gg.*` 调用 |
+| 批量读写 / 内存搜索 | 引擎层保留，脚本页经 `h5gg.*` 调用 |
 
 ## 6. 兼容性
 

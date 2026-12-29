@@ -37,12 +37,11 @@ compile() {
 }
 
 # Objective-C++ / C++ 源文件
-# [v0.0.1] 已移除 gglua；LuaBridge.mm 宿主 Lua 桥接为独立编译单元
 for src in Tweak.mm LuaBridge.mm ldid-master/ldid.cpp; do
     compile "$src" $OBJC
 done
 
-# C 源文件（lookup2；不再编译内嵌 lua-src）
+# C 源文件（lookup2）
 for src in ldid-master/lookup2.c; do
     compile "$src" $BASE
 done

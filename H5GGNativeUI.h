@@ -232,7 +232,7 @@ void showFloatWindow(bool show);
 
     UILabel* title = H5GGLbl(@"H5GG Workbench", 15, YES, [H5GGTheme text]);
     title.tag = 1; [self.hero addSubview:title];
-    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@  ·  优化引擎 / ggLua / 宿主桥接", @H5GG_VERSION_STR],
+    UILabel* ver = H5GGLbl([NSString stringWithFormat:@"v%@  ·  优化引擎 / 宿主 Lua 桥接", @H5GG_VERSION_STR],
                            9.5, NO, [H5GGTheme text2]);
     ver.tag = 2; [self.hero addSubview:ver];
 
@@ -1850,7 +1850,6 @@ static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
     gNativePanel = rootVC.panel;
     if (PGVSharedData) PGVSharedData->floatMenuRect = rootVC.panel.frame;
 
-    // [v0.0.1] gglua 已移除，控制台输出不再经过内嵌引擎
 }
 
 // 主题切换重建：保留面板位置/尺寸与当前 Tab

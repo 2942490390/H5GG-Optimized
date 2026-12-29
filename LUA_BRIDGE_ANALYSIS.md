@@ -3,7 +3,7 @@
 > 分析对象：`归档.zip` 内的 `Lua.dylib` 与 `lua 事件.dylib`（均为 arm64 Mach-O dylib，约 1.1MB）
 > 分析工具：`llvm-objdump --macho --disassemble`、`llvm-nm`、`strings`
 > 产出：H5GG 新增 `H5GGLuaBridge` 模块，复刻其 Lua 执行器原理并暴露为 `h5gg.*` / `gg.*` API
-> 构建产物：`build/H5GG.dylib`、`build/com.test.h5gg.optimized_7.9.0-gglua2_iphoneos-arm.deb`
+> 构建产物：`build/H5GG.dylib`、`build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb`
 
 ---
 
@@ -154,8 +154,7 @@ H5GG 的 `kH5GGEventHelpers` 常量还原并通用化了这段脚本（去掉硬
 | `LuaBridge.h` | `H5GGLuaBridge` 单例接口（配置/定位/执行/事件 helper） |
 | `LuaBridge.mm` | 完整实现：函数指针解析、profile、dlsym、内存扫描、lua_State 校验、loadstring+pcall 执行、helper 脚本 |
 | `h5gg.h` | 新增 13 个 `h5gg.luaBridge*` JS API 协议与实现 |
-| `gglua.mm` | 新增 11 个 `gg.hostLua*` Lua API 注册与实现 |
-| `build_ios.sh` | 编译 `LuaBridge.mm`，版本号升级为 `7.9.0-gglua2` |
+| `build_ios.sh` | 编译 `LuaBridge.mm`，版本号升级为 `0.0.1` |
 
 ### 设计差异（通用化改进）
 
@@ -194,7 +193,7 @@ h5gg.luaBridgeInstallHelpers();
 h5gg.luaBridgeStartEvent('AvatarChargeEnergy');
 ```
 
-### Lua（gglua 引擎脚本）
+### Lua（宿主游戏脚本）
 
 ```lua
 gg.hostLuaInit('sky-7.9')
@@ -272,10 +271,9 @@ for k,v in pairs(st) do print(k, v) end
 
 | 执行器 | API | Lua 环境 | 有没有 `game` 全局 |
 |---|---|---|---|
-| H5GG 内嵌 Lua 5.3.6 | `h5gg.doLuaString` / `gg.*` | 独立 VM | **没有** |
 | 宿主 Lua 桥接器 | `h5gg.luaBridgeExec` / `gg.hostLuaExec` | 游戏自己的 `lua_State` | **有** |
 
-`game:eventBarn()` 属于后者，必须走 `luaBridge*`，不能走 `doLuaString`/`gg.*`。
+`game:eventBarn()` 属于后者，必须走 `luaBridge*`。
 
 ### 11.2 执行示例（Sky 斗篷能量事件）
 
