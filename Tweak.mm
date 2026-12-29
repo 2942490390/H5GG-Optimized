@@ -179,8 +179,8 @@ void SetGlobalView(char* dylib, UInt64 GVDataOffset)
     PGVSharedData->enable = YES;
     
     
-    NSString* iconstub = [NSString stringWithUTF8String:(char*)gH5ICON_STUB_FILEData];
-    if(iconstub.hash!=0x1fdd7fff7d401bd2 && gH5ICON_STUB_FILESize<=sizeof(PGVSharedData->buttonImageData)) {
+    if(!H5GGStubIsPristine(gH5ICON_STUB_FILEData, gH5ICON_STUB_FILESize, "H5ICON_STUB_FILE")
+       && gH5ICON_STUB_FILESize<=sizeof(PGVSharedData->buttonImageData)) {
         PGVSharedData->buttonImageSize = gH5ICON_STUB_FILESize;
         memcpy(PGVSharedData->buttonImageData, gH5ICON_STUB_FILEData, gH5ICON_STUB_FILESize);
     } else {
@@ -409,13 +409,16 @@ FloatMenu* initFloatMenu(UIWindow* win)
     
     /* 三种加载方式任选其一 */
 
-    NSString* htmlstub = [NSString stringWithUTF8String:(char*)gH5MENU_STUB_FILEData];
-    NSLog(@"html stub hash=%p", [htmlstub hash]);
+    // [v0.0.1] 用 stub 标记判定是否定制版（不依赖 NSString.hash）
+    BOOL customHTML = !H5GGStubIsPristine(gH5MENU_STUB_FILEData, gH5MENU_STUB_FILESize, "H5MENU_STUB_FILE");
+    NSString* htmlstub = customHTML
+        ? [NSString stringWithUTF8String:(char*)gH5MENU_STUB_FILEData] : @"H5MENU_STUB_FILE";
+    NSLog(@"custom dylib HTML=%d", customHTML);
     
     //ipa的.app目录中的H5文件名
     NSString* h5file = [[NSBundle mainBundle] pathForResource:@"H5Menu" ofType:@"html"];
     
-    if([htmlstub hash] != 0xc25ce928da0ca2de) {
+    if(customHTML) {
         //第一优先级: 从网址加载H5
         if([[htmlstub lowercaseString] hasPrefix:@"http"])
             [floatH5 loadRequest:[[NSURLRequest alloc] initWithURL:[NSURL URLWithString:htmlstub]]];
@@ -436,18 +439,6 @@ FloatMenu* initFloatMenu(UIWindow* win)
     }
     
     return floatH5;
-}
-
-// [v0.0.1] 判断当前 dylib 是否已由「制作dylib插件」定制（stub 被替换）。
-// 定制版必须与原版 H5GG 行为一致：悬浮窗只显示用户自己的 H5Menu.html 页面，
-// 绝不弹出原生搜索工具窗口/TabBar。
-static BOOL H5GGIsCustomDylib(void)
-{
-    NSString* htmlstub = [NSString stringWithUTF8String:(char*)gH5MENU_STUB_FILEData];
-    if ([htmlstub hash] != 0xc25ce928da0ca2de) return YES;
-    NSString* iconstub = [NSString stringWithUTF8String:(char*)gH5ICON_STUB_FILEData];
-    if ([iconstub hash] != 0x1fdd7fff7d401bd2) return YES;
-    return NO;
 }
 
 void showFloatWindowContinue(bool show)
@@ -566,14 +557,14 @@ void initFloatButton(void (^callback)(void))
     
     UIImage* iconImage=nil;
     
-    NSString* iconstub = [NSString stringWithUTF8String:(char*)gH5ICON_STUB_FILEData];
-    NSLog(@"icon stub hash=%p", [iconstub hash]);
+    BOOL customIcon = !H5GGStubIsPristine(gH5ICON_STUB_FILEData, gH5ICON_STUB_FILESize, "H5ICON_STUB_FILE");
+    NSLog(@"custom dylib icon=%d", customIcon);
     
     //ipa的.app目录中的图标文件名
     NSString* iconfile = [[NSBundle mainBundle] pathForResource:@"H5Icon" ofType:@"png"];
     
-    if([iconstub hash] != 0x1fdd7fff7d401bd2) {
-        //第一优先级:
+    if(customIcon) {
+        //第一优先级: 使用定制图标
         NSData* iconData = [[NSData alloc] initWithBytes:gH5ICON_STUB_FILEData length:gH5ICON_STUB_FILESize];
         iconImage = [[UIImage alloc] initWithData:iconData];
     } else if([[NSFileManager defaultManager] fileExistsAtPath:iconfile]) {
@@ -606,8 +597,7 @@ void initload()
     if(app_package.hash==0xa8f1ac9df8696cea || app_package.hash==0xa8f1aca37f747aea)
         return; //UIWebView冲突
     
-    NSString* htmlstub = [NSString stringWithUTF8String:(char*)gH5MENU_STUB_FILEData];
-    if(app_package.hash==0xccca3dc699edf771 && [htmlstub hash]==0xc25ce928da0ca2de) {
+    if(app_package.hash==0xccca3dc699edf771 && !H5GGIsCustomDylib()) {
         [TopShow alert:@"风险提示" message:@"建议卸载通用版, 使用跨进程版."];
     }
     

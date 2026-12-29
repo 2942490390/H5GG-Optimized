@@ -23,7 +23,6 @@ extern FloatMenu* floatH5;
 #include "MemScan.h"
 #include "TopShow.h"
 #include "crossproc.h"
-#include "gglua.h"
 #include "LuaBridge.h"
 #include "version"
 
