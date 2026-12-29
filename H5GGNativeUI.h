@@ -1380,7 +1380,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
     self.favLabel.tag = 16;
     [self.scroll addSubview:self.favLabel];
 
-    NSArray* specs = @[@"复位窗口", @"显示悬浮球", @"隐藏面板", @"关于"];
+    NSArray* specs = @[@"复位窗口", @"显示悬浮球", @"隐藏面板", @"制作dylib插件", @"关于"];
     NSMutableArray* acts = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
         UIButton* b = H5GGBtn(specs[i], [H5GGTheme card2], 27);
@@ -1451,12 +1451,31 @@ static dispatch_queue_t H5GGSearchQueue(void)
 - (void)fullChanged { [H5GGWindowManager applyLayoutWithScale:self.scaleSlider.value fullscreen:self.fullSwitch.on]; }
 - (void)followChanged { gWindowLayout.followOrientation = self.followSwitch.on; }
 
+// [v0.0.1] 制作专属 dylib 插件：依次选择悬浮图标(≤512KB)和菜单 HTML(≤2MB)，
+// 调用原版 makeTweak 把当前 H5GG.dylib 内的 stub 占位替换为自定义内容并重新签名。
+- (void)makeDylibPlugin {
+    if (!h5gg) { [H5GGNativeToast show:@"引擎未就绪"]; return; }
+    [TopShow filePicker:@[@"public.image"] callback:^(NSString* iconPath) {
+        if (!iconPath.length) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [TopShow filePicker:@[@"public.html", @"public.text"] callback:^(NSString* htmlPath) {
+                if (!htmlPath.length) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NSString* result = [h5gg makeTweak:iconPath with:htmlPath];
+                    [H5GGAlert alert:result ?: @"制作失败" title:@"制作 dylib 插件"];
+                });
+            }];
+        });
+    }];
+}
+
 - (void)action:(UIButton*)b {
     switch (b.tag - 60) {
         case 0: [H5GGWindowManager reset]; self.scaleSlider.value = 94; self.scaleLabel.text = @"94%"; self.fullSwitch.on = NO; break;
         case 1: showFloatWindow(YES); break;
         case 2: showFloatWindow(NO); break;
-        case 3: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION] title:@"关于"]; break;
+        case 3: [self makeDylibPlugin]; break;
+        case 4: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION] title:@"关于"]; break;
     }
 }
 
