@@ -1112,6 +1112,24 @@ public:
             if (nr) {
                 sort(nr->slides.begin(), nr->slides.end());
                 nr->slides.erase(unique(nr->slides.begin(), nr->slides.end()), nr->slides.end());
+
+                // [v0.0.1] 关键修复：原版 JJNearBySearch 会把「精确搜索的旧结果中落在本次
+                // 命中附近」的地址一并保留，临近搜索是"在旧结果附近找新值并补充"，
+                // 而不是把旧结果全部丢掉。v12 重写时漏掉这一步，导致一点「邻近」
+                // 精确搜索的结果就被过滤没了。这里按原版语义合并回来。
+                const uint64_t keepSpan = win + (uint64_t)len;
+                for (size_t oi = 0; oi < slides.size(); oi++) {
+                    uint32_t oldSlide = (uint32_t)slides[oi];
+                    bool nearHit = false;
+                    for (size_t hi = 0; hi < nr->slides.size(); hi++) {
+                        uint64_t h = nr->slides[hi];
+                        uint64_t d = oldSlide > h ? oldSlide - h : h - oldSlide;
+                        if (d <= keepSpan) { nearHit = true; break; }
+                    }
+                    if (nearHit) nr->slides.push_back(oldSlide);
+                }
+                sort(nr->slides.begin(), nr->slides.end());
+                nr->slides.erase(unique(nr->slides.begin(), nr->slides.end()), nr->slides.end());
                 nr->types.assign(nr->slides.size(), (int8_t)type);
                 nr->slides.shrink_to_fit();
                 newCount += nr->slides.size();

@@ -174,7 +174,7 @@ JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString
 @property BOOL firstSearchDone;
 @property pid_t targetpid;
 @property task_port_t targetport;
-@property (strong) GGLuaEngine* luaEngine;
+// [v0.0.1] gglua 内嵌引擎已移除；宿主 Lua 桥接见 hostLuaBridge
 
 // 全局搜索配置（设置页写入，搜索页留空时回退使用）
 @property (copy) NSString* globalRangeFrom;
@@ -250,7 +250,6 @@ static volatile int gH5GGPtrScanCancel = 0;
         }
         
         self.engine = new JJMemoryEngine(self.targetport);
-        self.luaEngine = [[GGLuaEngine alloc] initWithHost:self];
 
         // 默认全局搜索范围：整个用户态可写区（0x0 ~ 0x200000000）
         // 设置页可改，搜索页留空时自动回退到这里
@@ -962,25 +961,15 @@ static volatile int gH5GGPtrScanCancel = 0;
 -(int)setRanges:(int)mask { self.engine->SetRanges((uint64_t)mask); return mask; }
 -(int)getRanges { return (int)self.engine->GetRanges(); }
 
-// ---------------------------------------------------------------------------
-// hookLua: JS 回调挂到 Lua 全局函数
-// ---------------------------------------------------------------------------
--(BOOL)hookLua:(NSString*)functionName callback:(JSValue*)callback
-{
-    if (!self.luaEngine || !callback) return NO;
-    int ref = [self.luaEngine registerJSCallback:callback];
-    if (ref < 0) return NO;
-    return [self.luaEngine hookGlobal:functionName replacement:ref callbackId:ref];
+// [v0.0.1] gglua 已移除：保留 JS 接口桩，避免旧脚本调用崩溃，统一转宿主桥接
+-(BOOL)hookLua:(NSString*)functionName callback:(JSValue*)callback { (void)functionName; (void)callback; return NO; }
+-(BOOL)unhookLua:(NSString*)functionName { (void)functionName; return NO; }
+-(BOOL)doLuaString:(NSString*)code { return [[self hostLuaBridge] executeCode:code].length == 0; }
+-(BOOL)doLuaFile:(NSString*)path {
+    NSString* code = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    return code.length ? [self doLuaString:code] : NO;
 }
-
--(BOOL)unhookLua:(NSString*)functionName
-{
-    return [self.luaEngine unhookGlobal:functionName];
-}
-
--(BOOL)doLuaString:(NSString*)code { return [self.luaEngine doString:code]; }
--(BOOL)doLuaFile:(NSString*)path { return [self.luaEngine doFile:path]; }
--(NSString*)luaLastError { return [self.luaEngine lastError]; }
+-(NSString*)luaLastError { return @""; }
 
 -(int)editAll:(NSString*)value param3:(NSString*)type
 {

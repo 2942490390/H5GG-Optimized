@@ -53,6 +53,9 @@ static inline CGFloat H5GGClamp(CGFloat v, CGFloat lo, CGFloat hi) {
 
 @interface H5GGWindowManager : NSObject
 
+// [v0.0.1] 注册横竖屏/屏幕尺寸实时变化监听（只一次）；变化时自动重算窗口矩形并刷新页面
++ (void)installOrientationObserver;
+
 // 当前屏幕可用区域（考虑状态栏安全区；横屏时以 bounds 为准）
 + (CGRect)screenBounds;
 
@@ -77,6 +80,35 @@ static inline CGFloat H5GGClamp(CGFloat v, CGFloat lo, CGFloat hi) {
 @end
 
 @implementation H5GGWindowManager
+
+// [v0.0.1] 实时横竖屏/分屏/系统外观变化监听。
+// 旧版只依赖 FloatController.viewWillTransitionToSize，自定义 UIWindow 旋转时经常不触发，
+// 导致横竖屏状态与实际屏幕不一致。这里直接监听 UIApplication 状态栏方向 + UIDevice 旋转 +
+// iOS13 的 traitCollection 变化，保证实时同步布局与主题。
++ (void)installOrientationObserver
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+        void (^onChange)(NSNotification*) = ^(NSNotification* note) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CGSize sz = [UIScreen mainScreen].bounds.size;
+                [self relayoutForScreenSize:sz];
+                // 通知 TabBar 控制器刷新当前朝向与页面布局
+                [nc postNotificationName:@"H5GGOrientationChanged" object:nil];
+            });
+        };
+        [nc addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
+                        object:nil queue:[NSOperationQueue mainQueue] usingBlock:onChange];
+        [nc addObserverForName:UIDeviceOrientationDidChangeNotification
+                        object:nil queue:[NSOperationQueue mainQueue] usingBlock:onChange];
+        [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+        if (@available(iOS 13.0, *)) {
+            [nc addObserverForName:UIScreenDidConnectNotification
+                            object:nil queue:[NSOperationQueue mainQueue] usingBlock:onChange];
+        }
+    });
+}
 
 + (CGRect)screenBounds
 {

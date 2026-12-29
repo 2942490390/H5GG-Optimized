@@ -37,14 +37,13 @@ compile() {
 }
 
 # Objective-C++ / C++ 源文件
-# 注意: gglua.mm 已通过 #include 合并进 Tweak.mm（头文件中含 @implementation），不可单独编译
-# LuaBridge.mm: 宿主 Lua 桥接器（复刻 Sky Lua Console dylib 执行器原理），独立编译单元
+# [v0.0.1] 已移除 gglua；LuaBridge.mm 宿主 Lua 桥接为独立编译单元
 for src in Tweak.mm LuaBridge.mm ldid-master/ldid.cpp; do
     compile "$src" $OBJC
 done
 
-# C 源文件（Lua 引擎 + lookup2）
-for src in ldid-master/lookup2.c $(cd "$ROOT" && ls lua-src/*.c | grep -vE "lua-src/(lua|luac)\.c$"); do
+# C 源文件（lookup2；不再编译内嵌 lua-src）
+for src in ldid-master/lookup2.c; do
     compile "$src" $BASE
 done
 
@@ -99,12 +98,12 @@ cat > "$MS/H5GG.plist" <<'PLIST'
 PLIST
 cat > "$DEBDIR/DEBIAN/control" <<EOF
 Package: com.test.h5gg.optimized
-Name: H5GG Optimized (gglua + host Lua bridge)
+Name: H5GG v0.0.1
 Version: 0.0.1
 Architecture: iphoneos-arm
 Depends: mobilesubstrate
 Maintainer: H5GG-Optimized
-Description: H5GG v15.4 Studio - iOS mod engine. v15.4 fixes: bridge candidate sheet now scrollable with readable rows (16 lua_State candidates no longer overlap/clip); theme deep/light/system detection fixed (use main-screen trait, persist choice) and liquid-glass tab pill slides with spring animation; nearby-search sheet remembers only last nearby input (not the exact-search value) and is empty on first use; memory jump scrolls to highlighted base row with animation; script run page adds native file picker for device .js/.html; online-URL/HTML input switched to async native prompt (fix WebThread deadlock freeze/crash); HTML runs as full-window swap and the float ball is re-brought to front so long-press returns to main UI. v15: lua bridge auto-recovery for stripped games (disassembly signature validation of sky profile offsets against Sky-iOS-Gold arm64 - gettop/settop/type verified) fixes bridge init failure on 光遇; VansonMod-style native iOS system colors (systemBlue/orange/green + dynamic labels); fixed Liquid Glass lag (cached UIVisualEffect, removed animated aurora blobs, thin material); fixed page freeze; memory browser range unbounded (512 rows + infinite paging, no 22-row cap); tap address opens edit-value dialog for all types (no longer jumps to address); console error fixed (host-mode detection no longer relies on global gLuaConsole); float ball rewritten (weak-captured timer, no retain cycle/leak, long-press returns to main UI and fully closes HTML runner); v14: nearby search cross-type chaining fix, script editor input restored, JSContext main-thread guards, multi-type live values, compact UI, Sky event templates; v13 gglua/GameGuardian parity and TrollStore tipa kept.
+Description: H5GG v0.0.1 - iOS mod engine with memory scanner, native UI, host Lua bridge and custom dylib builder.
 Section: Tweaks
 EOF
 chmod 0755 "$DEBDIR/usr/lib/H5GG.dylib" "$MS/H5GG.dylib"

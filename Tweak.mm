@@ -438,6 +438,18 @@ FloatMenu* initFloatMenu(UIWindow* win)
     return floatH5;
 }
 
+// [v0.0.1] 判断当前 dylib 是否已由「制作dylib插件」定制（stub 被替换）。
+// 定制版必须与原版 H5GG 行为一致：悬浮窗只显示用户自己的 H5Menu.html 页面，
+// 绝不弹出原生搜索工具窗口/TabBar。
+static BOOL H5GGIsCustomDylib(void)
+{
+    NSString* htmlstub = [NSString stringWithUTF8String:(char*)gH5MENU_STUB_FILEData];
+    if ([htmlstub hash] != 0xc25ce928da0ca2de) return YES;
+    NSString* iconstub = [NSString stringWithUTF8String:(char*)gH5ICON_STUB_FILEData];
+    if ([iconstub hash] != 0x1fdd7fff7d401bd2) return YES;
+    return NO;
+}
+
 void showFloatWindowContinue(bool show)
 {
     // [线程安全] 该函数全程构建/移动 UIKit 视图，必须主线程执行；
@@ -449,30 +461,40 @@ void showFloatWindowContinue(bool show)
     }
 
     if(!floatWindow) {
-        
-        // [重构] 使用 VansonMod 风格原生 TabBar 控制器作为 rootVC（继承 FloatController 旋转逻辑）
-        H5GGTabBarController* rootVC = [[H5GGTabBarController alloc] init];
-        
-        rootVC.onResizeCallback = ^(CGSize size) {
-            NSLog(@"FloatWindow onSizeChange=%@ => %@", NSStringFromCGSize(floatWindow.frame.size), NSStringFromCGSize(size));
-            onScreenLayoutChange(size);
-            // [横屏修复] 旋转/分屏后重算悬浮面板矩形，保证缩放比例与拖拽把手始终在可视区内
-            [H5GGWindowManager relayoutForScreenSize:size];
-            // 让各 Tab 依新尺寸重排（横竖屏自适应）
-            if([rootVC respondsToSelector:@selector(refreshAll)]) [rootVC refreshAll];
-        };
-        
         //获取窗口
         floatWindow = makeWindow(NSStringFromClass(FloatWindow.class));
         floatWindow.windowLevel = UIWindowLevelAlert - 1; //比Alert低一级, 防止UIWebView的alert显示到下层去了
         
         NSLog(@"FloatWindow=size=%@, %@, %@", NSStringFromCGRect(floatWindow.frame), NSStringFromCGRect(UIScreen.mainScreen.bounds), NSStringFromCGRect(UIScreen.mainScreen.nativeBounds));
         
-        // 初始化 H5 脚本引擎（WebView 随后被嵌入到"脚本"Tab）
+        // 初始化 H5 脚本引擎
         floatH5 = initFloatMenu(floatWindow);
-        
-        // 安装原生 UI（内部设置 rootViewController 与面板矩形）
-        H5GGInstallNativeUI(floatWindow, rootVC);
+
+        if (H5GGIsCustomDylib()) {
+            // [v0.0.1] 定制版：只把用户 HTML 页面加到悬浮窗，不安装原生搜索工具 UI
+            floatH5.frame = [H5GGWindowManager computeRectForSize:floatWindow.frame.size];
+            floatH5.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [floatWindow addSubview:floatH5];
+            [H5GGWindowManager installOrientationObserver];
+            // 旋转时同步更新定制 HTML 窗口矩形
+            [[NSNotificationCenter defaultCenter] addObserverForName:@"H5GGOrientationChanged"
+                object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* note) {
+                floatH5.frame = [H5GGWindowManager computeRectForSize:floatWindow.frame.size];
+                onScreenLayoutChange(floatWindow.frame.size);
+            }];
+        } else {
+            // 通用工具版：安装 VansonMod 风格原生 TabBar 控制器作为 rootVC
+            H5GGTabBarController* rootVC = [[H5GGTabBarController alloc] init];
+
+            rootVC.onResizeCallback = ^(CGSize size) {
+                NSLog(@"FloatWindow onSizeChange=%@ => %@", NSStringFromCGSize(floatWindow.frame.size), NSStringFromCGSize(size));
+                onScreenLayoutChange(size);
+                [H5GGWindowManager relayoutForScreenSize:size];
+                if([rootVC respondsToSelector:@selector(refreshAll)]) [rootVC refreshAll];
+            };
+
+            H5GGInstallNativeUI(floatWindow, rootVC);
+        }
     }
     
     if(show)
@@ -719,5 +741,4 @@ static void __attribute__((constructor)) _init_()
     }
 }
 
-// 引入 gglua 兼容层实现（与 Tweak.mm 同一翻译单元，避免头文件中 @implementation 重复定义）
-#include "gglua.mm"
+// [v0.0.1] 已移除 gglua 内嵌 Lua 兼容层；宿主 Lua 桥接由 LuaBridge.mm 独立提供

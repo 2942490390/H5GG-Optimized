@@ -1438,7 +1438,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
 
 - (void)themeChanged {
     [H5GGTheme setStyle:(H5GGThemeStyle)self.themeSel.selectedSegmentIndex];
-    // 主题色是写死在控件上的，必须重建界面才能整体换肤
+    // [v0.0.1] 主题切换交给 reloadForTheme 做平滑淡出/淡入过渡
     if (self.owner && [self.owner respondsToSelector:@selector(reloadForTheme)])
         [self.owner performSelector:@selector(reloadForTheme)];
     else if (self.owner && [self.owner respondsToSelector:@selector(refreshAll)])
@@ -1475,7 +1475,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
         case 1: showFloatWindow(YES); break;
         case 2: showFloatWindow(NO); break;
         case 3: [self makeDylibPlugin]; break;
-        case 4: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG Optimized v%@\n优化内存引擎 · ggLua · 宿主桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION] title:@"关于"]; break;
+        case 4: [H5GGAlert alert:[NSString stringWithFormat:@"H5GG v%@\n优化内存引擎 · 宿主 Lua 桥接 · 液态玻璃 UI · 指针链", @H5GG_VERSION_STR] title:@"关于"]; break;
     }
 }
 
@@ -1526,7 +1526,9 @@ static dispatch_queue_t H5GGSearchQueue(void)
         NSInteger r = i / 2, c = i % 2;
         b.frame = CGRectMake(bx + c*(bw+gap), by + r*(27+gap), bw, 27);
     }
-    CGFloat clearY = by + 2*(27+gap) + 6;
+    // [v0.0.1] 按实际按钮行数计算，避免新增「制作dylib插件」后与「清空收藏」重叠/显示不全
+    NSInteger rows = (self.actionBtns.count + 1) / 2;
+    CGFloat clearY = by + rows*(27+gap) + 6;
     UIView* clearFav = [self.scroll viewWithTag:70];
     clearFav.frame = CGRectMake(bx, clearY, colW, 27);
 
@@ -1540,6 +1542,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
 // ===========================================================================
 // 主题切换需要重建界面：主题色写死在每个控件的 backgroundColor / textColor 上，
 // 只刷 tint 不可能让几十个已有 label 变色。重建是最省事也最可靠的做法。
+static H5GGTabBarController* gTabController = nil;
 static void H5GGReinstallNativeUI(NSInteger tab);
 
 @interface H5GGTabBarController : FloatController <H5GGTabSwitching, H5GGMemoryNavigator>@property (nonatomic, strong) H5GGGlassTabBar* tabBar;
@@ -1650,7 +1653,33 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     [panel addSubview:self.tabBar];
 
     [self showTab:0];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onFavChanged) name:@"H5GGFavoritesChanged" object:nil];
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(onFavChanged) name:@"H5GGFavoritesChanged" object:nil];
+    // [v0.0.1] 横竖屏实时刷新 + 跟随系统深浅色切换带过渡动画
+    [nc addObserver:self selector:@selector(onOrientationChanged) name:@"H5GGOrientationChanged" object:nil];
+    [nc addObserver:self selector:@selector(onSystemThemeChanged)
+               name:UIApplicationDidBecomeActiveNotification object:nil];
+    objc_setAssociatedObject(self, "h5ggLastDark", @([H5GGTheme isDark]), OBJC_ASSOCIATION_RETAIN);
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection*)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self onSystemThemeChanged];
+}
+
+- (void)onOrientationChanged {
+    [self.view setNeedsLayout];
+    [self refreshAll];
+}
+
+// 跟随系统主题时，检测深浅色是否真的变化，变化时以淡入淡出过渡重建界面
+- (void)onSystemThemeChanged {
+    BOOL nowDark = [H5GGTheme isDark];
+    NSNumber* last = objc_getAssociatedObject(self, "h5ggLastDark");
+    if (last && last.boolValue == nowDark) return;
+    objc_setAssociatedObject(self, "h5ggLastDark", @(nowDark), OBJC_ASSOCIATION_RETAIN);
+    if ([H5GGTheme style] != H5GGThemeStyleSystem) return;
+    [self reloadForTheme];
 }
 
 - (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
@@ -1706,10 +1735,22 @@ static void H5GGReinstallNativeUI(NSInteger tab);
     [self.view setNeedsLayout];
 }
 
-// 主题切换：延迟一帧重建整个面板（等当前点击事件退出调用栈再拆自己）
+// [v0.0.1] 主题切换：淡出 → 重建 → 淡入，带过渡动画，不再瞬间生硬闪变
 - (void)reloadForTheme {
     NSInteger tab = self.currentTab;
-    dispatch_async(dispatch_get_main_queue(), ^{ H5GGReinstallNativeUI(tab); });
+    UIView* oldView = self.view;
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ oldView.alpha = 0.15; }
+                     completion:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            H5GGReinstallNativeUI(tab);
+            UIView* newView = gTabController.view;
+            newView.alpha = 0.15;
+            [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionAllowUserInteraction
+                             animations:^{ newView.alpha = 1.0; }
+                             completion:nil];
+        });
+    }];
 }
 
 #pragma mark - H5GGMemoryNavigator
@@ -1792,13 +1833,13 @@ static void H5GGReinstallNativeUI(NSInteger tab);
 // ===========================================================================
 // 9. 安装入口
 // ===========================================================================
-static H5GGTabBarController* gTabController = nil;
-
 static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
 {
     // [v15.2] 首次安装时恢复持久化的主题选择（后续重建不再覆盖）
     static dispatch_once_t onceTheme;
     dispatch_once(&onceTheme, ^{ [H5GGTheme loadSavedStyle]; });
+    // [v0.0.1] 实时横竖屏监听
+    [H5GGWindowManager installOrientationObserver];
 
     gTabController = rootVC;
     win.rootViewController = rootVC;
@@ -1809,17 +1850,7 @@ static void H5GGInstallNativeUI(UIWindow* win, H5GGTabBarController* rootVC)
     gNativePanel = rootVC.panel;
     if (PGVSharedData) PGVSharedData->floatMenuRect = rootVC.panel.frame;
 
-    // 控制台输出重定向（主线程）+ 缓存在引擎里供 HTML IDE 轮询
-    H5GGConsoleVC* cv = (H5GGConsoleVC*)rootVC.pages[5];
-    if (cv.console && h5gg.luaEngine) {
-        __weak H5GGLuaConsoleView* wc = cv.console;
-        h5gg.luaEngine.outputHandler = ^(NSString* line) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [wc appendLine:line isError:NO];
-                [h5gg appendLuaOutput:line];
-            });
-        };
-    }
+    // [v0.0.1] gglua 已移除，控制台输出不再经过内嵌引擎
 }
 
 // 主题切换重建：保留面板位置/尺寸与当前 Tab

@@ -93,62 +93,60 @@ static H5GGThemeStyle gH5GGThemeStyle = H5GGThemeStyleDark;
 //   ① 与 iOS 原生 App / VansonMod 观感一致；② 系统保证对比度；
 //   ③ 无自定义渐变/极光叠加 → 显著减轻离屏渲染与卡顿。
 // 注意：bg 用于"面板兜底底色"，实际显示由 H5GGAuroraView 提供（v15 已简化为静态底色）。
+// [v0.0.1] 全部按 [self isDark] 显式返回色值，不再用系统动态色
+// （旧版用 systemGroupedBackgroundColor 等动态色，用户手动选浅/深色时仍跟随系统，
+//  导致设置不生效；且浅色主题呈灰白而非纯白）。
 + (UIColor*)bg {
-   if (@available(iOS 13.0, *)) return [UIColor systemGroupedBackgroundColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.08 alpha:1.0] : [UIColor colorWithWhite:0.95 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:0.05 green:0.07 blue:0.10 alpha:1.0]
+                        : [UIColor whiteColor];   // 浅色主题：纯白
 }
 // 玻璃的"实体填充层"：铺在模糊之上、文字之下，保证文字对比度稳定。
 + (UIColor*)panelFill {
-   if (@available(iOS 13.0, *)) {
-       UIColor* base = [UIColor secondarySystemGroupedBackgroundColor];
-       return [base colorWithAlphaComponent:0.94];
-   }
-   return [self isDark] ? [UIColor colorWithWhite:0.11 alpha:0.94] : [UIColor colorWithWhite:0.99 alpha:0.94];
+   return [self isDark] ? [UIColor colorWithRed:0.08 green:0.10 blue:0.14 alpha:0.94]
+                        : [UIColor colorWithWhite:1.0 alpha:0.96];  // 浅色：纯白
 }
 + (UIColor*)card {
-   if (@available(iOS 13.0, *)) return [UIColor secondarySystemGroupedBackgroundColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.13 alpha:0.96] : [UIColor whiteColor];
+   return [self isDark] ? [UIColor colorWithRed:0.10 green:0.13 blue:0.18 alpha:0.97]
+                        : [UIColor whiteColor];   // 浅色：纯白
 }
 + (UIColor*)card2 {
-   if (@available(iOS 13.0, *)) return [UIColor systemFillColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.20 alpha:1.0] : [UIColor colorWithWhite:0.90 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:0.15 green:0.19 blue:0.25 alpha:1.0]
+                        : [UIColor colorWithRed:0.95 green:0.96 blue:0.98 alpha:1.0];
 }
 + (UIColor*)row {
-   if (@available(iOS 13.0, *)) return [[UIColor systemFillColor] colorWithAlphaComponent:0.55];
-   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055] : [UIColor colorWithWhite:0.0 alpha:0.042];
+   return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.055]
+                        : [UIColor colorWithWhite:0.0 alpha:0.04];
 }
-// 强调色：系统蓝（VansonMod 主色）
+// 强调色：系统蓝（按钮/选中态；浅色主题下保持蓝色以保证白底可读）
 + (UIColor*)accent {
-   if (@available(iOS 13.0, *)) return [UIColor systemBlueColor];
-   return [UIColor colorWithRed:0.00 green:0.48 blue:1.0 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:0.10 green:0.55 blue:1.0 alpha:1.0]
+                        : [UIColor colorWithRed:0.00 green:0.48 blue:0.95 alpha:1.0];
 }
-// 数值高亮：系统橙（VansonMod 里数值/地址用橙色）
+// 数值高亮：系统橙
 + (UIColor*)accent2 {
-   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
-   return [UIColor colorWithRed:1.0 green:0.58 blue:0.0 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:1.0 green:0.58 blue:0.10 alpha:1.0]
+                        : [UIColor colorWithRed:0.95 green:0.45 blue:0.00 alpha:1.0];
 }
 + (UIColor*)danger  {
-   if (@available(iOS 13.0, *)) return [UIColor systemRedColor];
-   return [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:1.0 green:0.32 blue:0.30 alpha:1.0]
+                        : [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:1.0];
 }
 + (UIColor*)ok      {
-   if (@available(iOS 13.0, *)) return [UIColor systemGreenColor];
-   return [UIColor colorWithRed:0.20 green:0.80 blue:0.30 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:0.25 green:0.85 blue:0.40 alpha:1.0]
+                        : [UIColor colorWithRed:0.10 green:0.70 blue:0.25 alpha:1.0];
 }
 + (UIColor*)warn    {
-   if (@available(iOS 13.0, *)) return [UIColor systemOrangeColor];
-   return [UIColor colorWithRed:0.95 green:0.60 blue:0.10 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithRed:1.0 green:0.65 blue:0.12 alpha:1.0]
+                        : [UIColor colorWithRed:0.90 green:0.50 blue:0.05 alpha:1.0];
 }
 + (UIColor*)text    {
-   if (@available(iOS 13.0, *)) return [UIColor labelColor];
-   return [self isDark] ? [UIColor whiteColor] : [UIColor colorWithWhite:0.05 alpha:1.0];
+   return [self isDark] ? [UIColor whiteColor] : [UIColor colorWithWhite:0.06 alpha:1.0];
 }
 + (UIColor*)text2   {
-   if (@available(iOS 13.0, *)) return [UIColor secondaryLabelColor];
-   return [self isDark] ? [UIColor colorWithWhite:0.75 alpha:1.0] : [UIColor colorWithWhite:0.35 alpha:1.0];
+   return [self isDark] ? [UIColor colorWithWhite:0.72 alpha:1.0]
+                        : [UIColor colorWithWhite:0.38 alpha:1.0];
 }
 + (UIColor*)separator {
-   if (@available(iOS 13.0, *)) return [UIColor separatorColor];
    return [self isDark] ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.12];
 }
 + (UIFont*)font:(CGFloat)size bold:(BOOL)bold {
