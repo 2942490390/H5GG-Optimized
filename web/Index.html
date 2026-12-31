@@ -615,7 +615,13 @@ body.dim .app{filter:brightness(.45)}
     { sig: 'h5gg.luaBridgeExec(code)', desc: '在游戏宿主 Lua 环境执行代码' },
     { sig: 'h5gg.setFloatTolerance("0.01")', desc: '浮点误差' },
     { sig: 'h5gg.listScriptFiles()', desc: '列出 Documents 下的脚本' },
-    { sig: 'h5gg.readTextFile(name) / writeTextFile(name, text)', desc: '脚本文件读写' }
+    { sig: 'h5gg.readTextFile(name) / writeTextFile(name, text)', desc: '脚本文件读写' },
+    { sig: 'h5gg.searchNumber({ value, type, sign, limit })', desc: '扩展搜索（对象参数/符号/条数）' },
+    { sig: 'h5gg.searchAddress({ pattern, from, to })', desc: '字节模式搜索' },
+    { sig: 'h5gg.getResults({ maxCount, valueMin, type })', desc: '结果筛选与分页' },
+    { sig: 'h5gg.addListItems([{ address, type, value, freeze }])', desc: '保存列表 + 真实冻结' },
+    { sig: 'h5gg.getTargetInfo()', desc: '目标进程信息' },
+    { sig: 'h5gg.choice(items, selected, message)', desc: 'Promise 选择框（0-based）' }
   ];
   var apiBox = document.getElementById('apiList');
   apis.forEach(function(a){

@@ -4,29 +4,39 @@ Sources: h5ggJSExport protocol in src/core/h5gg.h + JS injections in
          src/Tweak.mm / src/ui/FloatMenu.h / src/ui/H5GGRunner.h
 Verified: 2026-12-31
 
-【0. Overview and conventions】
-This build exposes only the h5gg object and page-level global functions.
-It does NOT provide any gg.* compatibility object, nor gg.TYPE_* /
-gg.REGION_* constants. Appendix A lists Android GameGuardian Lua API syntax
-( official docs: https://docs.gameguardian.net/classgg.html ) for migration
-reference only; gg.* calls cannot be executed inside H5GG.
+【0. Overview and framework conventions】
+
+This build adds a JS API framework (web/h5gg-api.js) on top of the native h5gg object:
+- All original H5GG positional calls are preserved (e.g. h5gg.getValue(addr, 'I32')).
+- Every API that takes arguments also accepts a named-options object:
+  h5gg.getValue({ address: addr, type: 'I32' }). Parameter names shown in sections 2-8
+  are the option keys (positional form keeps the original H5GG order).
+- Arguments are validated in JS: missing/wrong types throw TypeError, out-of-range
+  values throw RangeError, iOS-unsupported features throw H5GGUnsupportedError.
+  All are catchable with try/catch.
+- GameGuardian-equivalent capabilities are attached to the h5gg object (refineNumber,
+  searchAddress, startFuzzy, searchFuzzy, searchPointer, loadResults, removeResults,
+  getListItems, ...). There is no gg.* global object and gg.xxx cannot be executed.
+- Constants: h5gg.TYPE_* (strings 'I8'..'F64'; TYPE_DWORD etc. are aliases),
+  h5gg.SIGN_*, h5gg.PROT_*, h5gg.LOAD_* / SAVE_AS_TEXT, h5gg.FREEZE_NORMAL.
+- JS array indices, choice/multiChoice results and alert button indices are 0-based.
 
 Conventions:
-- API names are case-sensitive. h5gg must exist (it is injected into H5GG pages
-  and runner pages automatically).
-- address: string, decimal or 0x-prefixed hexadecimal (e.g. '0x100000',
-  '1048576').
-- Search range from / to: strings parsed as hexadecimal, 0x may be omitted
-  ('1000' means 0x1000). Empty or omitted uses the global search range
+- API names are case-sensitive; h5gg must exist (injected into H5GG pages/runner).
+- address: string, decimal or 0x-prefixed hexadecimal; numbers are treated as addresses.
+- Search range from/to: strings parsed as hexadecimal (0x optional; '1000' = 0x1000);
+  numbers are converted to 0x hex; empty/omitted uses the global range
   (default '0x0' ~ '0x200000000').
-- type: string, one of I8 U8 I16 U16 I32 U32 I64 U64 F32 F64; string search /
-  string read also accepts 'STR'.
-- Every search-result item has string fields address / value / type. Convert
-  with Number(...) before arithmetic.
-- JS arrays are 0-based (GG Lua arrays are 1-based).
+- type: 'I8' 'U8' 'I16' 'U16' 'I32' 'U32' 'I64' 'U64' 'F32' 'F64'; string
+  search/read also accepts 'STR'.
+- Search result fields address/value/type are strings; convert with Number(...).
+- Legacy searchNumber/searchString/searchGroup/searchNearby/editAll still return
+  undefined; extended searchNumber (with sign/limit) and refineNumber return the count.
+- More details (object options, filters, GG capabilities) are in section 8.
 
-【1. Basic flow example】
+【1. Basic flow examples (legacy / object syntax / error handling)】
 
+// Legacy positional calls (still supported)
 h5gg.clearResults();
 h5gg.searchNumber('100', 'I32', '', '');
 var n = h5gg.getResultsCount();
@@ -38,102 +48,120 @@ if (n > 0) {
     h5gg.editAll('200', 'I32');
 }
 
-【2. Search and results】
+// Object form + extended search + catchable errors (recommended)
+try {
+    h5gg.clearResults();
+    var hits = h5gg.searchNumber({
+        value: '100', type: h5gg.TYPE_I32, sign: '=', limit: 5000
+    });
+    var rows = h5gg.getResults({ maxCount: 50, valueMin: 0 });
+    if (rows.length) h5gg.refineNumber({ value: '200', type: 'I32' });
+} catch (e) {
+    console.log(e.name + ': ' + e.message);   // TypeError / RangeError / H5GGUnsupportedError
+}
+
+【2. Search and results (legacy APIs; extended features in section 8)】
+
+All APIs below accept legacy positional arguments; most also accept a named object
+(e.g. h5gg.getResults({ maxCount: 50, skip: 0 })). Bad arguments throw TypeError / RangeError.
 
 h5gg.require(minver)
-    minver: number (e.g. 0.0.1). The version is fixed at 0.0.1; this API is kept
-    for compatibility only, performs no minimum-version check and always returns true.
+    Compatibility only; always returns true (version is fixed at 0.0.1).
 
 h5gg.setFloatTolerance(value)
-    value: string, tolerance for F32/F64 search, >= 0 (internally clamped to
-    100000). Invalid input shows a native alert and has no effect. No return.
+    F32/F64 search tolerance; number or numeric string, >= 0 (clamped to 100000).
+    Invalid input throws TypeError / RangeError.
 
 h5gg.searchNumber(value, type, from, to)
-    Numeric search / refine.
-    value: string, a single number or a range "min~max" (ASCII ~ or full-width ～).
-    type: numeric type string (see section 0).
-    from, to: optional range strings (hex, 0x optional); empty uses global range.
-    If a search has already been done and the result set is non-empty, this call
-    refines the current results. If the result set is empty it alerts and returns
-    without starting a new search. No return value.
+    Legacy form: value is a number or range "min~max" (~ or ～); type is a numeric
+    type string; from/to are optional hex ranges (empty = global range).
+    Refines when results exist; alerts and returns when the result set is empty.
+    Returns undefined.
+
+h5gg.searchNumber(value, type, encrypted, sign, from, to, limit)
+h5gg.searchNumber({ value, type, from, to, sign, limit, encrypted })
+    Extended form (GG-style): returns the result count.
+    sign: '=', '!=', '<', '<=', '>', '>=' or h5gg.SIGN_* constants;
+    limit: keep only the first N results when > 0;
+    encrypted=true throws H5GGUnsupportedError (no GG XOR key table on iOS).
+    Value/type mismatch throws TypeError.
 
 h5gg.searchString(text, encoding, caseSensitive, from, to)
-    String search.
-    text: text to find; encoding: 'UTF8' or 'UTF16' (anything containing "16"
-    selects UTF-16LE); caseSensitive: boolean; from, to: optional range.
-    If the previous search was numeric, old results are cleared first; repeated
-    string searches refine the previous string results. No return value.
+h5gg.searchString({ text, encoding, caseSensitive, from, to })
+    String search; encoding 'UTF8' (default) or 'UTF16'; caseSensitive default false;
+    from/to optional. Returns undefined.
 
 h5gg.searchGroup(values, type, from, to)
-    Group search: match several consecutive same-type values in memory.
-    values: string separated by ASCII ';', e.g. '100;200;300', at most 32
-    entries; a part containing '~' uses only the text before '~' (ranges are not
-    supported here); type must be numeric.
-    Always starts a new search (clears old results first). No return value.
+h5gg.searchGroup({ values, type, from, to })
+    Group search; values is '100;200;300' or an array of strings (1..32 values);
+    type is a numeric type. Always starts a new search. Returns undefined.
 
 h5gg.searchNearby(value, type, range)
-    Nearby search (IGG-style; GG Lua has no equivalent API).
-    Scans +/-range bytes around every current result address for value (type may
-    be changed). On success the new results are the new hits plus neighboring old
-    results. Requires an existing result set; 0 hits keeps the old results and
-    alerts. range must be a 0x-prefixed hex string in the range 2 ~ 4096
-    (e.g. '0x100'). No return value.
+h5gg.searchNearby({ value, type, range })
+    Nearby search: scans +/-range bytes around current results for value (type may
+    change); results are new hits plus neighboring old results. range must be
+    0x-prefixed hex in 2..4096; requires an existing result set. Returns undefined.
 
 h5gg.getResults(maxCount, skipCount)
-    Returns an array of { address, value, type }; all three fields are strings.
-    maxCount: maximum items; skipCount: number of leading items to skip
-    (optional, default 0). For string search results type is 'STR' and value is
-    up to 64 bytes of text at the address.
-    Fetch large result sets in chunks to avoid memory spikes.
+h5gg.getResults(maxCount, skip, addressMin, addressMax, valueMin, valueMax, type, fractional, pointer)
+h5gg.getResults({ maxCount, skip, addressMin, addressMax, valueMin, valueMax, type, fractional })
+    Returns [{ address, value, type }] (all strings); string results have type 'STR'
+    and value is up to 64 bytes of text.
+    Legacy 1-2 args: maxCount and skipCount (default 0).
+    Object/GG 9-arg form supports address/value/type/fractional filters; maxCount
+    defaults to 100 in object mode.
+    pointer (GG arg 9) is not implemented: a non-zero value throws
+    H5GGUnsupportedError; addressMin/valueMin 0 or empty means "no filter" (GG style).
+    Fetch large result sets in chunks.
 
 h5gg.getResultsCount()
-    Returns the total number of current results (number).
+    Total number of current results (number).
 
 h5gg.getResultCount()
-    Alias of getResultsCount, returns the total number of current results.
+    Alias of getResultsCount.
 
 h5gg.editAll(value, type)
-    Writes the same value to every current result. value is a single number
-    string, type is a numeric type. Returns the number of successful writes
-    (0 and an alert when the result set is empty).
+h5gg.editAll({ value, type })
+    Write the same value to all current results; returns the number of writes.
 
 h5gg.clearResults()
-    Clears search results. No return value.
+    Clear the result set. Returns undefined.
 
 h5gg.getValue(address, type)
-    Reads one address, returns a string; returns '' when type/address is invalid
-    or the read fails.
+h5gg.getValue({ address, type })
+    Read one address; returns a string ('' on read failure). Invalid arguments throw.
 
 h5gg.setValue(address, value, type)
-    Writes one address, returns true / false.
+h5gg.setValue({ address, value, type })
+    Write one address; returns true / false.
 
 h5gg.getValues(items)
-    Batch read. items is an array of { address: '0x...', type: 'I32' }. type may
-    be omitted (uses the last search type; it must be explicit after a string
-    search). Returns a new array where each item is copied and gets a value
-    string. Invalid items or failed reads produce {}.
+h5gg.getValues({ items: [...] })
+    Batch read; each item { address, type, flags? }; type may be omitted (last search
+    type). Returns a new array (original object + value string); failed items are {}.
+    flags is a GG-compatible alias of type (both accept H5GG type strings).
 
 h5gg.setValues(items)
-    Batch write. items is an array of { address: '0x...', type: 'I32',
-    value: '123' }. type may be omitted (uses the last search type); value may
-    be a string or number. Returns the number of successful writes.
+h5gg.setValues({ items: [...] })
+    Batch write; each item { address, type|flags?, value }. Returns success count.
+    Missing address or value throws TypeError.
+
+h5gg.getValuesRange(items)
+    Reads items and returns { min, max } (numbers; both null if no valid value).
 
 h5gg.setRanges(mask) / h5gg.getRanges()
-    Compatibility API: stores / returns a 32-bit integer mask. In this build the
-    scan range is controlled by from / to of searchNumber / searchString /
-    searchGroup (or the global range); setRanges does not change the scan range,
-    and no REGION_* constants are exposed.
+    Compatibility: store/return a 32-bit mask. The scan range still comes from
+    from/to or setSearchRangeFrom; no REGION_* constants are provided.
 
 h5gg.setSearchRangeFrom(from, to)
-    Sets the persistent global search range (NSUserDefaults). from/to are parsed
-    as hex; requires to > from, otherwise alerts and does nothing. No return.
+h5gg.setSearchRangeFrom({ from, to })
+    Sets and persists the global search range (hex, to > from). Returns undefined.
 
 h5gg.getSearchRange()
     Returns { from: '0x...', to: '0x...' }.
 
 h5gg.getSearchConfig()
-    Returns { from, to, floatTolerance, types }; types is the array of supported
-    type strings (including 'STR').
+    Returns { from, to, floatTolerance, types }.
 
 【3. Memory view / modules / ranges】
 
@@ -390,7 +418,222 @@ h5gg.promptAsync(message, defaultText, callback)
     Asynchronous native input; callback(text) runs on the main thread, text is
     '' on cancel. No return value.
 
-【8. Globals and runner injections】
+【8. GG-compatible extended API (all on the h5gg object)】
+
+These capabilities follow Android GameGuardian Lua semantics with JS conventions:
+- Each API accepts a named-options object and positional arguments; prefer objects.
+- Bad arguments throw TypeError / RangeError; unsupported features throw
+  H5GGUnsupportedError.
+- They share the same engine result set as the original H5GG APIs.
+
+--- 8.1 Extended search ---
+
+h5gg.refineNumber(value, type, [from, to])
+h5gg.refineNumber(value, type, encrypted, sign, from, to, limit)
+h5gg.refineNumber({ value, type, from, to, sign, limit, encrypted })
+    Refines the current result set only; returns the result count. Same parameters
+    as extended searchNumber; encrypted=true throws H5GGUnsupportedError.
+
+h5gg.searchAddress(pattern, [from, to])
+h5gg.searchAddress(pattern, mask, type, sign, from, to, limit)
+h5gg.searchAddress({ pattern, from, to, mask, type, sign, limit })
+    Byte-pattern search, pattern like 'AA BB 11' (space/comma separated, 1..64 bytes).
+    Returns the result count; results are read as I8 bytes.
+    A new search only accepts fully specified bytes: ?/??/* wildcards throw
+    H5GGUnsupportedError (narrow first, then refineAddress). mask only accepts -1
+    (omitted), sign only '='. GG's type parameter is ignored for byte patterns.
+
+h5gg.refineAddress(pattern)
+h5gg.refineAddress(pattern, mask, type, sign, from, to, limit)
+h5gg.refineAddress({ pattern })
+    Filters current result addresses by a byte pattern (supports ?? / ** wildcards);
+    returns the remaining count. Bad pattern throws TypeError; empty result set
+    throws H5GGError.
+
+h5gg.startFuzzy([type])
+h5gg.startFuzzy({ type })
+    Snapshots the current result set; type defaults to the last search type.
+    Returns the snapshot size (0 if no current results). Unlike Android, iOS requires
+    an existing result set before startFuzzy.
+
+h5gg.searchFuzzy([difference, sign])
+h5gg.searchFuzzy({ difference, sign })
+    Compares the snapshot with current values and narrows results; difference
+    defaults to 0; sign supports '=', '!=', '<', '>' (default '='). Returns count.
+    Requires startFuzzy; call startFuzzy again after changing target process.
+
+h5gg.searchPointer([maxOffset])
+h5gg.searchPointer({ maxOffset })
+    Reverse-scans for pointer slots pointing to current result addresses with
+    offset 0..maxOffset. maxOffset defaults to 0x1000, max 0x100000; returns the
+    number of slots (type I64). Throws H5GGError if results are empty.
+
+--- 8.2 Result-set editing ---
+
+h5gg.loadResults(items)
+h5gg.loadResults({ items: [...] })
+    Loads [{ address, type? }] into the result set (type defaults to the last type).
+    All STR or all numeric; mixing throws TypeError. Returns loaded count.
+
+h5gg.removeResults(items)
+h5gg.removeResults({ items: [...] })
+    Removes result objects { address }, address strings, or 0-based indices.
+    Returns the removed count.
+
+--- 8.3 Target process and system ---
+
+h5gg.getTargetInfo()
+    Returns { pid, name, processName, packageName, bundleId, versionName,
+    versionCode, executablePath, inProcess, x64, pointerSize, arch }.
+
+h5gg.getTargetPackage()
+    Target bundle id ('' when unavailable).
+
+h5gg.getLocale()
+    Current system locale identifier, e.g. 'zh_CN'.
+
+h5gg.sleep(ms)
+    Blocks synchronously for ms milliseconds (0..600000). Blocks the JS thread;
+    use setTimeout for async waiting.
+
+h5gg.copyText(text)
+    Copies text to the system clipboard asynchronously on the main thread.
+
+h5gg.isPackageInstalled(packageName)
+    Returns whether the app is installed (boolean).
+
+h5gg.processPause() / processResume() / processToggle() / processKill()
+    Pause / resume / toggle / kill the target; return boolean.
+    In-process mode cannot pause or kill itself and returns false; only meaningful
+    in cross-process mode.
+
+h5gg.isProcessPaused()
+    Returns the pause state tracked from processPause.
+
+--- 8.4 Memory tools ---
+
+h5gg.copyMemory(from, to, bytes)
+    Copies bytes (1..64 MB) from 'from' to 'to' in the target; returns boolean.
+
+h5gg.dumpMemory(from, to, dir?)
+    Dumps [from, to) to dir (Documents-relative or sandbox absolute; default
+    Documents) as dump_0x<addr>.bin; max 256 MB. Returns the path; throws H5GGError
+    on failure.
+
+h5gg.allocatePage(mode?, address?)
+    Allocates one 4 KB page in the target; mode is a mask of h5gg.PROT_* (default
+    PROT_READ|PROT_EXEC); address optional. Returns the allocated address string;
+    throws H5GGError on failure.
+
+--- 8.5 Saved list and real freeze ---
+
+Item fields: { address, type|flags, value?, freeze?, name?, freezeType? }
+    address/type required; missing value is read from memory;
+    freeze=true uses a native 100 ms timer to keep writing the value back (real freeze);
+    freezeType currently only supports h5gg.FREEZE_NORMAL (0), others throw
+    H5GGUnsupportedError.
+
+h5gg.addListItems(items)
+    Adds or updates items (same address+type is the same item); returns count changed.
+    A frozen item with no value and failed read throws H5GGError.
+
+h5gg.getListItems()
+    Returns a copy of the list with refreshed memory values:
+    [{ address, type, value, freeze, name }, ...].
+
+h5gg.removeListItems(items)
+    Removes by result object { address }, address string or 0-based index; returns count.
+
+h5gg.clearList() / h5gg.getListCount()
+    Clears the list (returns count cleared) / returns current count.
+
+h5gg.saveList(file, flags?)
+    Saves as text lines address<TAB>type<TAB>value<TAB>freeze<TAB>name.
+    file relative to Documents; flags may be h5gg.SAVE_AS_TEXT. Returns saved count.
+
+h5gg.loadList(file, flags?)
+    Loads a saved list file; returns loaded count. Flags:
+      h5gg.LOAD_APPEND        append to the current list (else clear first)
+      h5gg.LOAD_VALUES        refresh values from memory after loading
+      h5gg.LOAD_VALUES_FREEZE set all loaded items to frozen
+    Missing/empty file throws H5GGError.
+
+--- 8.6 Promise UI (0-based) ---
+
+Dialogs use page DOM and return Promises; await or .then() them. All indices are
+0-based (JS arrays), NOT GameGuardian's 1-based indices.
+
+h5gg.alert(message, positive?, negative?, neutral?)
+h5gg.alert({ message, positive, negative, neutral })
+    Button order: positive (default 'OK'), negative, neutral.
+    Resolves to the 0-based button index, or null on cancel/mask tap.
+
+h5gg.choice(items, selected?, message?)
+h5gg.choice({ items, selected, message })
+    items is a string array; selected is the 0-based pre-selected index.
+    Resolves to the selected 0-based index or null.
+
+h5gg.multiChoice(items, selection?, message?)
+h5gg.multiChoice({ items, selection, message })
+    selection is an array of 0-based pre-selected indices.
+    Resolves to an ascending array of 0-based indices or null.
+
+h5gg.prompt(prompts, defaults?, types?)
+h5gg.prompt({ prompts, defaults, types })
+    prompts is an array of labels or an object ({ hp: 'HP' });
+    defaults is an array or an object keyed by label/key; types[i] === 'checkbox'
+    renders a checkbox. Resolves to an object keyed by label/key (string/boolean),
+    or null on cancel.
+
+h5gg.toast(text)
+    Shows a 1.8 s toast at the bottom (non-blocking, no Promise).
+
+--- 8.7 Data and network ---
+
+h5gg.bytes(text, encoding?)
+    Returns the byte array; encoding: 'UTF-8' (default), 'UTF-16LE', 'UTF-16BE',
+    'ASCII'; invalid encoding throws TypeError. Example: h5gg.bytes('AB') => [65, 66].
+
+h5gg.saveVariable(value, filename) / h5gg.saveVariable({ value, filename })
+    JSON-serializes and writes filename (Documents-relative); returns true;
+    non-serializable value or write failure throws TypeError / H5GGError.
+
+h5gg.loadVariable(filename)
+    Reads and JSON.parses the file; missing file or invalid JSON throws H5GGError.
+
+h5gg.makeRequest(url, headers?, data?)
+h5gg.makeRequest({ url, method, headers, data })
+    Uses page XMLHttpRequest, returns Promise<{ status, content }>; method defaults
+    to GET (POST when data is present); object data is JSON.stringify'd; network
+    failure rejects with H5GGError. Subject to page same-origin/CORS rules.
+
+--- 8.8 Constants ---
+
+h5gg.VERSION = '0.0.1'
+h5gg.TYPE_I8/U8/I16/U16/I32/U32/I64/U64/F32/F64/STR
+h5gg.TYPE_BYTE='I8' / TYPE_WORD='I16' / TYPE_DWORD='I32' / TYPE_QWORD='I64' /
+h5gg.TYPE_FLOAT='F32' / TYPE_DOUBLE='F64' (string aliases of GG type names)
+h5gg.SIGN_EQUAL / SIGN_NOT_EQUAL / SIGN_LESS_OR_EQUAL / SIGN_GREATER_OR_EQUAL
+h5gg.SIGN_FUZZY_EQUAL / SIGN_FUZZY_NOT_EQUAL / SIGN_FUZZY_LESS / SIGN_FUZZY_GREATER
+h5gg.FREEZE_NORMAL = 0
+h5gg.LOAD_APPEND = 1, h5gg.LOAD_VALUES = 2, h5gg.LOAD_VALUES_FREEZE = 4
+h5gg.SAVE_AS_TEXT = 1
+h5gg.PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4
+
+--- 8.9 Explicitly unsupported (throws H5GGUnsupportedError) ---
+
+- searchNumber/refineNumber encrypted=true (no GG XOR key table)
+- getResults pointer filter (use h5gg.searchPointer or filter yourself)
+- Wildcards ?/?? in a new searchAddress (use refineAddress)
+- setSpeed/getSpeed (speedhack), timeJump, disasm, unrandomizer
+- getSelectedResults/getSelectedListItems/getSelectedElements (no selection state machine)
+- getActiveTab/getFile/getLine (different iOS UI / script source)
+- showUiButton/hideUiButton/isClickedUiButton (iOS uses the floating window/ball)
+- setRanges REGION_* filtering (mask is stored only)
+- freezeType other than FREEZE_NORMAL
+- skipRestoreState() is a no-op (H5GG ranges are not auto-restored)
+
+【9. Globals and runner injections】
 
 h5gg_internel_version       number, internal version (0.001).
 h5gg_version_string         string, display version ('0.0.1').
@@ -398,71 +641,92 @@ h5gg_js_error_handler       global error handler (initial.js binds it to window.
 __h5gg_close()              injected in runner pages only; same as h5gg.closeRunner().
 __h5gg_version              injected in runner pages only; string '0.0.1'.
 
-【9. Appendix A: Android GameGuardian Lua API comparison】
+【10. Appendix A: Android GameGuardian Lua API comparison】
 
-GG syntax below comes from the official docs
-https://docs.gameguardian.net/classgg.html and
+GG syntax below comes from https://docs.gameguardian.net/classgg.html and
 https://docs.gameguardian.net/classgg-members.html (verified 2026-12-31).
-Reminder: these gg.* functions do not exist in this build; they are listed for
-migration only.
+This build does not provide a gg.* global object; all capabilities are on h5gg.
+Prefer named option objects.
 
-Feature         | Android GG Lua                                                      | H5GG JavaScript
-----------------|---------------------------------------------------------------------|---------------------------------------------------------
-Numeric search  | gg.searchNumber(text, type, encrypted, sign, from, to, limit)        | h5gg.searchNumber(value, type, from, to)
-Refine          | gg.refineNumber(text, type, encrypted, sign, from, to, limit)        | call h5gg.searchNumber(...) again
-Group search    | gg.searchNumber('1;2;3', gg.TYPE_DWORD)                             | h5gg.searchGroup('1;2;3', 'I32', '', '')
-String search   | gg.searchNumber(':text', gg.TYPE_BYTE) (query syntax)               | h5gg.searchString('text', 'UTF8', false, '', '')
-Nearby search   | no equivalent API                                                    | h5gg.searchNearby(value, type, '0x100')
-Get results     | gg.getResults(maxCount, skip, ...)                                  | h5gg.getResults(maxCount, skipCount)
-Result count    | gg.getResultsCount()                                                 | h5gg.getResultsCount()
-Edit all        | gg.editAll(value, type)                                              | h5gg.editAll(value, type)
-Clear results   | gg.clearResults()                                                    | h5gg.clearResults()
-Read one value  | gg.getValues({{address=..., flags=...}})                             | h5gg.getValue(address, type)
-Write one value | gg.setValues({{address=..., flags=..., value=...}})                  | h5gg.setValue(address, value, type)
-Batch read      | gg.getValues({{address, flags}, ...})                               | h5gg.getValues([{address, type}, ...])
-Batch write     | gg.setValues({{address, flags, value}, ...})                        | h5gg.setValues([{address, type, value}, ...])
-Set ranges      | gg.setRanges(mask) (REGION_* bitmask)                                | h5gg.setRanges(mask) (stored only, not used for scanning)
-Get ranges      | gg.getRanges()                                                       | h5gg.getRanges()
-Range list      | gg.getRangesList(filter) (wildcards supported)                      | h5gg.getRangesList(filter) (exact basename / '0')
-Target process  | chosen in GG UI                                                      | h5gg.getProcList(filter) / h5gg.setTargetProc(pid)
-UI visibility   | gg.setVisible(bool) / gg.isVisible()                                 | setWindowVisible(bool) (no isVisible)
-Dialogs         | gg.alert / gg.choice / gg.multiChoice / gg.prompt                    | alert / confirm / prompt (no list pickers)
+Feature           | Android GG Lua                                                | H5GG JavaScript
+------------------|---------------------------------------------------------------|------------------------------------------------------------
+Numeric search    | gg.searchNumber(text, type, encrypted, sign, from, to, limit)  | h5gg.searchNumber({value, type, sign, from, to, limit})
+Refine            | gg.refineNumber(...)                                          | h5gg.refineNumber({value, type, sign, from, to, limit})
+Address search    | gg.searchAddress(...)                                         | h5gg.searchAddress({pattern, from, to})
+Address refine    | gg.refineAddress(...)                                         | h5gg.refineAddress({pattern}) (supports ??)
+String search     | gg.searchNumber(':text', gg.TYPE_BYTE)                       | h5gg.searchString({text, encoding, caseSensitive})
+Group search      | gg.searchNumber('1;2;3', gg.TYPE_DWORD)                       | h5gg.searchGroup({values:'1;2;3', type:'I32'})
+Nearby search     | no equivalent API                                             | h5gg.searchNearby(value, type, '0x100')
+Fuzzy search      | gg.startFuzzy / gg.searchFuzzy                                | h5gg.startFuzzy({type}) / h5gg.searchFuzzy({difference, sign})
+Pointer search    | gg.searchPointer(maxOffset, from, to, limit)                  | h5gg.searchPointer(maxOffset)
+Get results       | gg.getResults(maxCount, skip, addressMin, ..., pointer)       | h5gg.getResults({maxCount, skip, addressMin, addressMax, valueMin, valueMax, type, fractional})
+Result count      | gg.getResultsCount()                                          | h5gg.getResultsCount()
+Remove results    | gg.removeResults(table)                                       | h5gg.removeResults([...])
+Load results      | gg.loadResults(table)                                         | h5gg.loadResults([{address, type}])
+Edit all          | gg.editAll(value, type)                                       | h5gg.editAll({value, type})
+Clear results     | gg.clearResults()                                             | h5gg.clearResults()
+Read one value    | gg.getValues({{address, flags}})                              | h5gg.getValue({address, type})
+Write one value   | gg.setValues({{address, flags, value}})                       | h5gg.setValue({address, value, type})
+Batch read/write  | gg.getValues / gg.setValues                                   | h5gg.getValues / h5gg.setValues (type or flags)
+Value range       | gg.getValuesRange(table)                                      | h5gg.getValuesRange(items)
+Saved list        | gg.addListItems / getListItems / removeListItems / clearList  | h5gg.addListItems({items}), same names + h5gg.getListCount()
+List files        | gg.loadList / saveList                                        | h5gg.loadList / h5gg.saveList (h5gg.LOAD_* / SAVE_AS_TEXT)
+Memory ranges     | gg.getRanges / setRanges                                      | h5gg.getRanges / h5gg.setRanges (mask stored only)
+Range list        | gg.getRangesList(filter)                                      | h5gg.getRangesList(filter) (exact basename / '0' / empty)
+Target process    | chosen in GG UI                                               | h5gg.getProcList / h5gg.setTargetProc
+Target info       | gg.getTargetInfo / getTargetPackage                           | h5gg.getTargetInfo() / h5gg.getTargetPackage()
+Process control   | gg.processPause / processResume / processToggle / processKill | h5gg.processPause / processResume / processToggle / processKill
+Paused state      | gg.isProcessPaused()                                          | h5gg.isProcessPaused()
+Memory tools      | gg.copyMemory / dumpMemory / allocatePage                     | h5gg.copyMemory / h5gg.dumpMemory / h5gg.allocatePage
+Dialogs           | gg.alert / choice / multiChoice / prompt / toast              | h5gg.alert / choice / multiChoice / prompt (Promise) / toast
+Wait / clipboard  | gg.sleep / copyText                                           | h5gg.sleep / h5gg.copyText
+Bytes / variables | gg.bytes / saveVariable / loadVariable                        | h5gg.bytes / h5gg.saveVariable / h5gg.loadVariable
+Network           | gg.makeRequest(url, headers, data)                            | h5gg.makeRequest({url, method, headers, data})
+Package check     | gg.isPackageInstalled(pkg)                                    | h5gg.isPackageInstalled(pkg)
+Script location   | gg.getFile / getLine                                          | unsupported (H5GGUnsupportedError)
+Speed / disasm    | gg.setSpeed / getSpeed / timeJump / disasm / unrandomizer     | unsupported (H5GGUnsupportedError)
 
-Type / constant mapping (GG values from community documentation):
-GG constant       GG value  H5GG type string
-TYPE_BYTE         1         I8 / U8
-TYPE_WORD         2         I16 / U16
-TYPE_DWORD        4         I32 / U32
-TYPE_QWORD        32        I64 / U64
-TYPE_FLOAT        16        F32
-TYPE_DOUBLE       64        F64
-TYPE_XOR          8         no equivalent (handle encrypted values yourself)
-TYPE_AUTO         127       no equivalent (specify a type explicitly)
+Type / constant mapping:
+GG constant       GG value  H5GG type       Note
+TYPE_BYTE         1         'I8' (or 'U8')  GG BYTE is 1-byte signed
+TYPE_WORD         2         'I16' (or 'U16')
+TYPE_DWORD        4         'I32' (or 'U32')
+TYPE_QWORD        32        'I64' (or 'U64')
+TYPE_FLOAT        16        'F32'
+TYPE_DOUBLE       64        'F64'
+TYPE_XOR          8         no equivalent
+TYPE_AUTO         127       no equivalent (specify a type)
 
-Parameter and semantic differences (important):
-1) GG searchNumber order is (text, type, encrypted, sign, memoryFrom,
-   memoryTo, limit); H5GG simplifies it to (value, type, from, to). There are no
-   encrypted / sign / limit parameters; only equality or "a~b" ranges.
-2) GG query-string syntax (e.g. hex 'h 5C E3', ARM '~A MOV', text ':text' /
-   ';text', groups '1;2;3::') is not compatible with H5GG: H5GG parses plain
-   decimal/float values; use searchString for text and searchGroup for groups
-   (no group-size suffix).
-3) GG result items are { address (number), value (number), flags (TYPE_* int) };
-   H5GG items are { address (string), value (string), type (string) }.
-4) GG getValues takes flags and setValues returns true or an error string;
-   H5GG uses type and setValues returns the number of successful writes.
-5) GG getRangesList(filter) supports ^ $ * ? wildcards; H5GG only does exact
-   basename matching, with '0' / empty meaning main executable / all.
-6) GG setRanges really limits the scan with REGION_*; H5GG setRanges only stores
-   a 32-bit mask. Use from/to (or setSearchRangeFrom) for actual ranges.
-7) GG gg.require(version, build) validates versions; H5GG h5gg.require(minver)
-   always returns true (version permanently 0.0.1).
-8) GG addresses/values participate in Lua arithmetic; H5GG address/value are
-   strings, use Number(address) / Number(value) (JS + concatenates strings).
-9) GG arrays / results are 1-based; H5GG JS arrays are 0-based.
-10) Not provided in this build: gg.getTargetInfo / getTargetPackage / toast /
-    sleep / choice / multiChoice / setSpeed / loadList, etc. Use JS setTimeout
-    when waiting.
+H5GG constants are strings (SIGN_* are numeric):
+h5gg.TYPE_DWORD === 'I32', h5gg.TYPE_FLOAT === 'F32';
+h5gg.SIGN_EQUAL === 536870912, etc.; h5gg.PROT_READ === 1, etc.
+
+Parameter and semantic differences:
+1) GG query-string syntax (hex 'h 5C E3', ARM '~A MOV', text ':text' / ';text',
+   groups '1;2;3::') is not compatible: H5GG parses decimal/float values only;
+   use searchString for text and searchGroup for groups (no group-size suffix).
+2) searchNumber encrypted=true is unsupported (no GG XOR key table; throws
+   H5GGUnsupportedError); sign supports = != < <= > >=; limit is supported.
+3) GG result items are { address(number), value(number), flags(TYPE_* number) };
+   H5GG items are { address(string), value(string), type(string) }.
+4) getValues/setValues accept type or flags (both H5GG type strings); setValues
+   returns the number of successful writes (GG returns true or error string).
+5) getRangesList only does exact basename matching (GG supports ^ $ * ? wildcards);
+   '' / null / omitted = all, '0' = main executable.
+6) setRanges stores a 32-bit mask only and does not limit scanning; no REGION_* constants.
+7) require(minver) always returns true (version fixed at 0.0.1), no version gate.
+8) address/value are strings; use Number(...) for arithmetic (JS + concatenates).
+9) JS array indices, choice/multiChoice results and alert button indices are 0-based;
+   GG Lua is 1-based.
+10) startFuzzy requires an existing result set (Android can start from unknown memory).
+11) New searchAddress does not accept ?; narrow with searchNumber, then refineAddress.
+12) getResults pointer filter is not implemented; use h5gg.searchPointer or filter yourself.
+13) Speedhack, timeJump, disasm, unrandomizer, selection state, GG floating icon and
+    getFile/getLine are unavailable on iOS and throw H5GGUnsupportedError.
+14) Dialogs are Promise-based (DOM) and need await; toast returns no Promise.
+15) Saved-list freeze uses a native 100 ms write-back timer and only supports
+    FREEZE_NORMAL; list files use the H5GG text format
+    (address<TAB>type<TAB>value<TAB>freeze<TAB>name), not GG binary format.
 
 Migration examples:
 // GG Lua:
@@ -475,32 +739,45 @@ h5gg.searchNumber('100', 'I32', '', '');
 var t = h5gg.getResults(10, 0);
 h5gg.editAll('200', 'I32');
 
-// GG Lua:
-// local r = gg.getValues({{address=0x100000000, flags=gg.TYPE_DWORD}})
-// r[1].value = 123
-// gg.setValues(r)
-var r = h5gg.getValues([{ address: '0x100000000', type: 'I32' }]);
-if (r[0] && r[0].value !== undefined) {
-    var ok = h5gg.setValues([{ address: '0x100000000', type: 'I32', value: '123' }]);
+// Equivalent object/extended form (returns count, catchable errors):
+try {
+    var hits = h5gg.searchNumber({
+        value: '100', type: h5gg.TYPE_DWORD, sign: h5gg.SIGN_EQUAL, limit: 10000
+    });
+    if (hits > 0) {
+        var rows = h5gg.getResults({ maxCount: 10, valueMin: 0 });
+        h5gg.editAll({ value: '200', type: 'I32' });
+    }
+} catch (e) {
+    console.log(e.name + ': ' + e.message);
 }
 
-【10. Appendix B: Notes and common mistakes】
+【11. Appendix B: Notes and common mistakes】
 
-1) address accepts decimal or 0x hex, but search range from/to and
-   setSearchRangeFrom are parsed as hexadecimal: '1000' means 0x1000, not 1000.
-2) searchNearby range must be 0x-prefixed hex in 2 ~ 4096, and a result set must
-   already exist.
-3) Result sets can be huge; fetch with getResults in chunks (maxCount).
-4) String search/read results have type 'STR'; to edit them, write bytes/words
-   with setValue using numeric types, or replace with equal-length searchString
-   logic.
-5) h5gg.getResultsCount returns the current result set size; it is 0 after
-   clearResults.
-6) h5gg.loadPlugin resolves paths not starting with '/' relative to .app;
-   className must be an Objective-C class present in the dylib.
-7) h5gg.makeTweak takes file paths (not HTML/image content); icon < 512 KB,
-   HTML < 2 MB; an already-customized dylib cannot be used as the source again.
-8) Runner pages (openHTML / openURL / openJS) inject only h5gg and
-   __h5gg_close(); menu globals such as setButtonImage / setWindowRect are not
-   available there.
-9) This build provides no gg.* or compatibility shim; any gg.xxx call throws.
+1) address accepts decimal or 0x hex; search range from/to and setSearchRangeFrom
+   are parsed as hexadecimal ('1000' = 0x1000); numeric values in object options are
+   converted to 0x hex automatically.
+2) Every API supports both calling styles. Positional arguments keep the original
+   H5GG order; when unsure use the object form. Missing/extra/unknown options throw
+   TypeError instead of being ignored.
+3) Error types: TypeError (missing/wrong type/unknown option), RangeError (out of
+   range), H5GGError (runtime/native failure with code), H5GGUnsupportedError
+   (unsupported on iOS). Catch them with try/catch; bad arguments never crash.
+4) Extended searchNumber (object or 7-arg GG order) returns the count; legacy 2-4 arg
+   searchNumber still returns undefined. refineNumber always returns the count.
+5) searchNearby range must be 0x-prefixed and 2..4096; results must exist first.
+6) Result sets can be large; fetch in chunks with maxCount (object form defaults to 100).
+7) String search results have type 'STR'; edit them byte-by-byte with numeric setValue.
+8) h5gg.loadPlugin paths not starting with '/' are relative to .app; className must
+   exist in the dylib.
+9) h5gg.makeTweak takes file paths; icon < 512 KB, HTML < 2 MB; a customized dylib
+   cannot be used as the source again.
+10) Runner pages inject only h5gg and __h5gg_close(); menu globals such as
+    setButtonImage/setWindowRect are not available there.
+11) List freeze is a native 100 ms write-back loop; switching target clears the freeze
+    timer but keeps list contents; freezeType other than FREEZE_NORMAL throws.
+12) Dialogs (alert/choice/multiChoice/prompt) require await; alert/choice return
+    0-based indices, prompt returns an object keyed by label/key, cancel returns null.
+13) Unsupported features (speedhack/disasm/encrypted search/pointer filter/selection
+    state, etc.) explicitly throw H5GGUnsupportedError; there is no gg.* object.
+14) This build provides no gg.* or compatibility shim; any gg.xxx call throws.

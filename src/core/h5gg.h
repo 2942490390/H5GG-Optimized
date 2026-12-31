@@ -152,6 +152,39 @@ JSExportAs(readRows, -(NSArray*)readRows:(NSArray*)addresses type:(NSString*)typ
 -(NSString*)readTextFile:(NSString*)path;
 JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString*)text);
 
+// ============================================================
+// GG-compatible native primitives（实现见 H5GGCompat.mm）
+// 公共 JS 入口由 web/h5gg-api.js 统一包装成 h5gg.*；这些方法保持“窄签名”，
+// 只做原生能力，不做参数猜测（参数归一化/校验/重载在 JS 层完成）。
+// ============================================================
+JSExportAs(searchNumberSigned, -(int)searchNumberSigned:(NSString*)value param2:(NSString*)type param3:(NSString*)sign param4:(NSString*)memoryFrom param5:(NSString*)memoryTo param6:(int)limit param7:(BOOL)refine);
+JSExportAs(searchAddress, -(int)searchAddress:(NSString*)pattern param2:(NSString*)memoryFrom param3:(NSString*)memoryTo);
+JSExportAs(refineAddress, -(int)refineAddress:(NSString*)pattern);
+JSExportAs(startFuzzy, -(int)startFuzzy:(NSString*)type);
+JSExportAs(searchFuzzy, -(int)searchFuzzy:(double)difference param2:(NSString*)sign);
+JSExportAs(searchPointer, -(int)searchPointer:(int)maxOffset);
+JSExportAs(loadResults, -(int)loadResults:(NSArray*)items);
+JSExportAs(removeResults, -(int)removeResults:(NSArray*)items);
+JSExportAs(truncateResults, -(int)truncateResults:(int)count);
+JSExportAs(filterResults, -(int)filterResults:(NSString*)value type:(NSString*)type sign:(NSString*)sign);
+JSExportAs(getResultsFiltered, -(NSArray*)getResultsFiltered:(int)maxCount skip:(int)skipCount addressMin:(NSString*)addrMin addressMax:(NSString*)addrMax valueMin:(NSString*)valueMin valueMax:(NSString*)valueMax type:(NSString*)typeFilter fractional:(BOOL)fractional);
+-(NSDictionary*)getTargetInfo;
+-(NSString*)getTargetPackage;
+-(NSString*)getLocale;
+JSExportAs(sleep, -(void)sleep:(double)ms);
+JSExportAs(copyText, -(void)copyText:(NSString*)text);
+-(BOOL)isPackageInstalled:(NSString*)package;
+JSExportAs(copyMemory, -(BOOL)copyMemory:(NSString*)from to:(NSString*)to bytes:(int)bytes);
+JSExportAs(dumpMemory, -(NSString*)dumpMemory:(NSString*)from to:(NSString*)to dir:(NSString*)dir);
+JSExportAs(allocatePage, -(NSString*)allocatePage:(int)mode address:(NSString*)address);
+-(BOOL)processPause;
+-(BOOL)processResume;
+-(BOOL)processToggle;
+-(BOOL)processKill;
+-(BOOL)isProcessPaused;
+JSExportAs(freezeSetItems, -(void)freezeSetItems:(NSArray*)items);
+-(void)freezeClear;
+
 @end
 
 // H5GGNativeToast 定义在 H5GGUIBase.h（本文件之后 include），

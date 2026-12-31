@@ -67,6 +67,8 @@ GVData* PGVSharedData = &StaticGVSharedData;
 
 //引入h5gg的JS引擎头文件
 #include "h5gg.h"
+// [v0.0.1] GG-compatible native primitives (category on h5ggEngine)
+#include "H5GGCompat.inc"
 
 // [v10] UI 基础层：主题 / 液态玻璃 / 极光背景 / 紧凑控件 / Toast / 动作面板 / 页面基类
 // 必须在 h5gg.h 之后（页面用到引擎），在 LuaConsole / NativeUI 之前（二者用到主题）

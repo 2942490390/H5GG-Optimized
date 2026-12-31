@@ -29,6 +29,7 @@ Uninstall the previous version before installing.
 
 ## What's new in v0.0.1
 
+- **JS API framework + GameGuardian-compatible capabilities (v0.0.1):** `web/h5gg-api.js` wraps the native `h5gg` object. Original H5GG positional calls keep working; every API also accepts named-option objects (`h5gg.searchNumber({value, type, sign})`), with catchable `TypeError/RangeError/H5GGUnsupportedError`. New methods on `h5gg`: `refineNumber`, `searchAddress/refineAddress`, `startFuzzy/searchFuzzy`, `searchPointer`, filtered `getResults`, `loadResults/removeResults`, saved list + real freeze (`addListItems/getListItems/...`), Promise dialogs (`alert/choice/multiChoice/prompt`), `getTargetInfo`, process/memory tools, `bytes/saveVariable/makeRequest`. Unsupported GG-only features throw explicitly instead of faking success. See `docs/h5gg-js-doc.js` and `examples/JavaScript/GGCompat-*.js`.
 - **「制作 dylib 插件」 button restored on the Settings page** (`复位窗口 · 显示悬浮球 · 隐藏面板 · 制作dylib插件 · 关于`). Pick an icon (≤512 KB) and an HTML menu (≤2 MB); `makeTweak:with:` replaces `H5ICON_STUB_FILE` / `H5MENU_STUB_FILE` inside `H5GG.dylib` and re-signs with `ldid -S`, exactly like the original H5GG.
 - **Custom dylib shows ONLY your HTML page.** A built custom dylib is detected at startup via the stub marker (no `NSString.hash`); the native search/workbench TabBar is **not** installed — the floating window hosts only your `H5Menu.html` (identical to original H5GG behavior).
 - **Real-time orientation updates.** Orientation / status-bar / screen-change notifications trigger immediate panel relayout and page refresh; portrait uses a bottom capsule, landscape a left rail.
@@ -123,7 +124,7 @@ separate translation unit. Produces `build/H5GG.dylib`,
 │   │                         #   WindowManager.h, LuaConsole.h, TopShow.h, ModalShow.h, makeWindow.h
 │   ├── globalview/           # floating-app (BackgrounderAction) module
 │   └── vendor/               # incbin.h, ldid-master/
-├── web/                      # embedded at build time: Index.html, Index-en.html, initial.js, jquery.min.js
+├── web/                      # embedded at build time: Index.html, Index-en.html, initial.js, h5gg-api.js, jquery.min.js
 ├── resources/                # embedded at build time: icon.png, H5ICON_STUB_FILE, H5MENU_STUB_FILE
 ├── packaging/                # control, app.entitlements, layout/, appstand/, h5ggapp-src/
 ├── examples/                 # HTML5/, JavaScript/, h5frida/
@@ -141,6 +142,8 @@ runs from the repository root so those relative paths resolve.
 - [docs/LUA_BRIDGE_ANALYSIS.md](docs/LUA_BRIDGE_ANALYSIS.md) — host Lua bridge design & analysis
 - [docs/h5gg-js-doc-en.js](docs/h5gg-js-doc-en.js) — H5GG JavaScript API reference (all `h5gg.*` exports) + Android GG Lua syntax mapping
 - [docs/h5gg-js-doc.js](docs/h5gg-js-doc.js) — 同上（中文）
+- [examples/JavaScript/GGCompat-Core.js](examples/JavaScript/GGCompat-Core.js) — object args, validation, filters, saved list/freeze
+- [examples/JavaScript/GGCompat-Advanced.js](examples/JavaScript/GGCompat-Advanced.js) — address/fuzzy/pointer search, target/process, memory tools, Promise UI
 - [examples/JavaScript/LuaBridge-Demo.js](examples/JavaScript/LuaBridge-Demo.js) — full bridge flow
 - [examples/JavaScript/fixInputCrashes.js](examples/JavaScript/fixInputCrashes.js) — input crash notes
 - [examples/HTML5/Sky-Event-Console.html](examples/HTML5/Sky-Event-Console.html) — game event script example

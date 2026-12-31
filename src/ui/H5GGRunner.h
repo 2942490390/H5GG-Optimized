@@ -347,6 +347,13 @@ extern h5ggEngine* h5gg;
     ctx[@"__h5gg_version"] = @H5GG_VERSION_STR;
     ctx[@"h5gg_internel_version"] = @H5GG_VERSION;
     ctx[@"h5gg_version_string"] = @H5GG_VERSION_STR;
+
+    // [v0.0.1] Wrap the native h5gg object with the JS API framework.
+    NSString* apiJS = [NSString stringWithUTF8String:gH5GG_API_JSData];
+    if (apiJS.length) {
+        @try { [self evalJS:apiJS]; }
+        @catch (NSException* e) { NSLog(@"h5gg-api runner inject failed: %@", e); }
+    }
 }
 
 - (NSString*)evalJS:(NSString*)code

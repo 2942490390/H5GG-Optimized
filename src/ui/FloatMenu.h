@@ -17,6 +17,7 @@
 #include "version.h"
 
 INCTXT(INITIAL_JS, "web/initial.js");
+INCTXT(H5GG_API_JS, "web/h5gg-api.js");
 
 static NSHashTable* g_webViews = nil;
 
@@ -352,6 +353,14 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
                 value
             ]];
     }];
+
+    // [v0.0.1] GG-compatible JS API framework: wraps the native h5gg object with
+    // argument validation / overloads / new capabilities. Guarded by __h5gg_api__.
+    NSString* apiJS = [NSString stringWithUTF8String:gH5GG_API_JSData];
+    if (apiJS.length) {
+        @try { [self evalJS:apiJS]; }
+        @catch (NSException* e) { NSLog(@"h5gg-api inject failed: %@", e); }
+    }
 }
 
 - (BOOL)webView:(UIWebView *)webView shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(UIWebViewNavigationType)navigationType {
