@@ -139,7 +139,7 @@ runs from the repository root so those relative paths resolve.
 
 - [docs/UI-DESIGN.md](docs/UI-DESIGN.md) — native UI architecture
 - [docs/LUA_BRIDGE_ANALYSIS.md](docs/LUA_BRIDGE_ANALYSIS.md) — host Lua bridge design & analysis
-- [docs/h5gg-js-doc-en.js](docs/h5gg-js-doc-en.js) — H5GG JavaScript engine documentation
+- [docs/h5gg-js-doc-en.js](docs/h5gg-js-doc-en.js) — H5GG JavaScript API reference (all `h5gg.*` exports) + Android GG Lua syntax mapping
 - [docs/h5gg-js-doc.js](docs/h5gg-js-doc.js) — 同上（中文）
 - [examples/JavaScript/LuaBridge-Demo.js](examples/JavaScript/LuaBridge-Demo.js) — full bridge flow
 - [examples/JavaScript/fixInputCrashes.js](examples/JavaScript/fixInputCrashes.js) — input crash notes

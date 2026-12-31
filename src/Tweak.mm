@@ -298,8 +298,29 @@ FloatMenu* initFloatMenu(UIWindow* win)
     
     //给H5菜单添加一个JS函数setButtonImage用于设置网络图标
     [floatH5 setAction:@"setButtonImage" callback:^(NSString* url) {
-        NSURL* imageUrl = [NSURL URLWithString:url];
-        NSData* data = [NSData dataWithContentsOfURL:imageUrl];
+        if (![url isKindOfClass:NSString.class] || !url.length) return NO;
+        NSData* data = nil;
+        if ([url hasPrefix:@"data:"]) {
+            // base64 DataURL（原版文档承诺支持，这里显式解析，不再依赖 NSData 对 data: 的兼容性）
+            NSRange comma = [url rangeOfString:@","];
+            if (comma.location != NSNotFound) {
+                NSString* meta = [url substringToIndex:comma.location];
+                NSString* payload = [url substringFromIndex:comma.location + 1];
+                if ([meta.lowercaseString containsString:@";base64"]) {
+                    data = [[NSData alloc] initWithBase64EncodedString:payload
+                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
+                } else {
+                    NSString* decoded = payload.stringByRemovingPercentEncoding ?: payload;
+                    data = [decoded dataUsingEncoding:NSUTF8StringEncoding];
+                }
+            }
+        } else if ([url hasPrefix:@"/"] || [url hasPrefix:@"~"]) {
+            NSString* p = [url stringByExpandingTildeInPath];
+            data = [NSData dataWithContentsOfFile:p];
+        } else {
+            NSURL* imageUrl = [NSURL URLWithString:url];
+            if (imageUrl) data = [NSData dataWithContentsOfURL:imageUrl];
+        }
         NSLog(@"setFloatButton=%@", data);
         //通过主线程执行下面的代码
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -377,8 +398,11 @@ FloatMenu* initFloatMenu(UIWindow* win)
         }
         PGVSharedData->touchableAll = floatH5.touchableAll;
         PGVSharedData->touchableRect = floatH5.touchableRect;
+        // 局部矩形模式（touchableAll=NO 但 rect 非空）也必须保留 userInteractionEnabled，
+        // 否则 hitTest 根本进不到 pointInside 的 touchableRect 判断。
+        BOOL interactive = floatH5.touchableAll || !CGRectIsEmpty(floatH5.touchableRect);
         dispatch_async(dispatch_get_main_queue(), ^{
-            floatH5.userInteractionEnabled = floatH5.touchableAll;
+            floatH5.userInteractionEnabled = interactive;
         });
     }];
     

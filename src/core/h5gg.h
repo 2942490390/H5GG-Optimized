@@ -43,7 +43,8 @@ JSExportAs(searchString, -(void)searchString:(NSString*)value param2:(NSString*)
 JSExportAs(searchGroup, -(void)searchGroup:(NSString*)values param2:(NSString*)type param3:(NSString*)memoryFrom param4:(NSString*)memoryTo);
 
 // 全局搜索范围（设置页持久化，搜索页留空时自动使用）
--(void)setSearchRangeFrom:(NSString*)from to:(NSString*)to;
+// 参数顺序：from, to。JS 名 setSearchRangeFrom（与 getSearchRange 对称）
+JSExportAs(setSearchRangeFrom, -(void)setSearchRangeFrom:(NSString*)from to:(NSString*)to);
 -(NSDictionary*)getSearchRange;
 -(NSDictionary*)getSearchConfig;
 
@@ -134,9 +135,12 @@ JSExportAs(promptAsync, -(void)promptAsync:(NSString*)message def:(NSString*)def
 // ============================================================
 // v10 新增：内存查看 / 模块解析 / 指针链反向搜索 / 脚本文件读写
 // ============================================================
--(NSString*)readStringAt:(NSString*)address maxLen:(int)maxLen;
--(NSString*)hexDump:(NSString*)address length:(int)len;
--(NSArray*)readRows:(NSArray*)addresses type:(NSString*)type;
+// 以下三个方法必须显式 JSExportAs：否则 JSC 默认按 selector 拼接导出成
+// readRowsType / hexDumpLength / readStringAtMaxLen，与页面和示例里的
+// h5gg.readRows(...) / h5gg.hexDump(...) / h5gg.readStringAt(...) 不一致。
+JSExportAs(readStringAt, -(NSString*)readStringAt:(NSString*)address maxLen:(int)maxLen);
+JSExportAs(hexDump, -(NSString*)hexDump:(NSString*)address length:(int)len);
+JSExportAs(readRows, -(NSArray*)readRows:(NSArray*)addresses type:(NSString*)type);
 -(NSDictionary*)moduleForAddress:(NSString*)address;
 -(NSArray*)getModuleList;
 
@@ -262,6 +266,9 @@ static volatile int gH5GGPtrScanCancel = 0;
     if(!allproc)
         return [JSValue valueWithNullInContext:[JSContext currentContext]];
     
+    // 空串 / null / 不传：都按"不过滤"处理（安卓 gg.getProcList 的过滤语义）
+    NSString* filterName = ([filter isUndefined] || [filter isNull]) ? @"" : [filter toString] ?: @"";
+    
     NSMutableArray* newarr = [[NSMutableArray alloc] init];
     
     for(NSDictionary* proc in allproc)
@@ -282,7 +289,7 @@ static volatile int gH5GGPtrScanCancel = 0;
         
         NSLog(@"allproc=%@, %@, %s", [proc valueForKey:@"pid"], [proc valueForKey:@"name"], path);
         
-        if([filter isUndefined] || [[filter toString] isEqualToString:[proc valueForKey:@"name"]])
+        if(filterName.length == 0 || [filterName isEqualToString:[proc valueForKey:@"name"]])
             [newarr addObject:proc];
     }
     return [JSValue valueWithObject:newarr inContext:[JSContext currentContext]];
@@ -959,8 +966,11 @@ static volatile int gH5GGPtrScanCancel = 0;
 
 -(NSArray*)getRangesList:(JSValue*)filter
 {
+    // 空串 / null / 不传：返回全部模块（与安卓 gg.getRangesList('') 行为一致）
+    NSString* filterName = ([filter isUndefined] || [filter isNull]) ? @"" : [filter toString] ?: @"";
+    NSString* filterOrNil = filterName.length ? filterName : nil;
     if(self.targetpid!=getpid())
-        return getRangesList2(self.targetpid, self.targetport, [filter isUndefined] ? nil:[filter toString]);
+        return getRangesList2(self.targetpid, self.targetport, filterOrNil);
     
     NSMutableArray* results = [[NSMutableArray alloc] init];
         
@@ -972,9 +982,9 @@ static volatile int gH5GGPtrScanCancel = 0;
         
         NSLog(@"getRangesList[%d] %p %p %s", i, baseaddr, slide, name);
         
-        if([filter isUndefined]
-            || (i==0 && [[filter toString] isEqual:@"0"])
-            || [[filter toString] isEqual:[NSString stringWithUTF8String:basename((char*)name) ]]
+        if(filterName.length == 0
+            || (i==0 && [filterName isEqualToString:@"0"])
+            || [filterName isEqualToString:[NSString stringWithUTF8String:basename((char*)name) ]]
         ){
             
             uint64_t size = getMachoVMSize(self.targetpid, self.targetport, (uint64_t)baseaddr);
@@ -987,7 +997,7 @@ static volatile int gH5GGPtrScanCancel = 0;
                 //@"type" : @"rwxp",
             }];
             
-            if(i==0 && [[filter toString] isEqual:@"0"]) break;
+            if(i==0 && [filterName isEqualToString:@"0"]) break;
         }
     }
     
