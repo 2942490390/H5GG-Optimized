@@ -99,6 +99,12 @@ h5ggEngine* h5gg = NULL;
 UIView* gNativePanel=NULL;   // 新版原生 UI 悬浮面板容器（WindowManager 操作目标）
 UIView* gRunnerContainer=NULL; // 运行 HTML 时的 WebView 浮窗容器（WindowManager 操作目标）
 
+// [v0.0.1] 主题桥：FloatMenu.h 在 H5GGUIBase.h 之前 include，用 C 函数中转
+BOOL H5GGThemeIsDark(void) { return [H5GGTheme isDark]; }
+void H5GGApplyThemeToWeb(void) {
+    if (floatH5) [floatH5 applyPageTheme];
+}
+
 NSThread* gWebThread=NULL;
 JSValue* gButtonAction=NULL;
 JSValue* gLayoutAction=NULL;

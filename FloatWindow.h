@@ -152,10 +152,36 @@ extern UIView* gNativePanel;
     return NO;
 }
 
+// [v0.0.1] 递归查找当前第一响应者视图（用于隐藏窗口前收起键盘）
+static UIView* H5GGFindFirstResponderView(UIView* v)
+{
+    if (!v) return nil;
+    if (v.isFirstResponder) return v;
+    for (UIView* sub in v.subviews) {
+        UIView* r = H5GGFindFirstResponderView(sub);
+        if (r) return r;
+    }
+    return nil;
+}
+
 -(void)setHidden:(BOOL)hidden
 {
     NSLog(@"FloatWindow setHidden=%d", hidden);
-    
+
+    if (hidden) {
+        // [v0.0.1] iOS 17 崩溃修复：WebView 输入框聚焦（键盘弹出）时隐藏本 window，
+        // UIKit 拆除 text input 上下文会向 WebKit 的 UIThreadSafeNode 发送
+        // _isWritingToolsActive（iOS 17.1 未实现该 selector）→
+        // 「-[UIThreadSafeNode _isWritingToolsActive]: unrecognized selector sent to instance」
+        // 崩溃（栈：FloatWindow setHidden: → showFloatWindowContinue → Gestures）。
+        // 隐藏前先结束编辑、收起键盘，断开 text input 上下文。
+        UIView* fr = H5GGFindFirstResponderView(self);
+        if (fr) [fr resignFirstResponder];
+        [self endEditing:YES];
+        [[UIApplication sharedApplication] sendAction:@selector(resignFirstResponder)
+                                                   to:nil from:nil forEvent:nil];
+    }
+
     if(hidden==NO)
     {
 //        UIWindow* keyWindow = UIApplication.sharedApplication.keyWindow;
@@ -167,7 +193,12 @@ extern UIView* gNativePanel;
         dumpKeyWindow("FloatWindow show");
     }
     
-    [super setHidden:hidden];
+    // 兜底：即使仍有个别系统版本在拆除输入上下文时抛异常，也不让进程崩溃
+    @try {
+        [super setHidden:hidden];
+    } @catch (NSException* e) {
+        NSLog(@"FloatWindow setHidden exception (ignored): %@", e);
+    }
 
     if(hidden==NO)
     {

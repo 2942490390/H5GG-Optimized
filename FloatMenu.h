@@ -23,6 +23,9 @@ static NSHashTable* g_webViews = nil;
 typedef id (*objc_method_pointer)(id,SEL,...);
 objc_method_pointer g_orig_didCreateJavaScriptContext=NULL;
 
+// 由 Tweak.mm 提供（H5GGUIBase.h 在本文件之后 include，无法直接访问 H5GGTheme）
+extern BOOL H5GGThemeIsDark(void);
+
 @interface FloatMenu : UIWebView <UIWebViewDelegate, UIGestureRecognizerDelegate>
 @property NSTimer* frontTimer;
 
@@ -429,6 +432,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
         if ([kvcCtx isKindOfClass:[JSContext class]] && kvcCtx != self.jscontext) {
             self.jscontext = kvcCtx;
             [self injectJS];
+            [self applyPageTheme];
             [self injectThemeCSS];
         }
     } @catch (NSException* e) { NSLog(@"KVC ctx failed: %@", e); }
@@ -465,50 +469,41 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 
     [self injectJS];
+    [self applyPageTheme];
     [self injectThemeCSS];
 }
 
-// 注入深色紧凑样式：让内嵌 H5 页面与原生玻璃 UI 视觉统一
+// [v0.0.1] 主题联动：把原生浅/深色状态同步给页面（data-theme=light|dark）。
+// 页面（Index.html）用 CSS 变量两套配色跟随，不再由注入 CSS 用 !important 强改，
+// 解决「文字大小 / 主题配色不统一」。
+-(void)applyPageTheme {
+    if (![NSThread isMainThread]) return;
+    BOOL dark = H5GGThemeIsDark();
+    NSString* js = [NSString stringWithFormat:
+        @"(function(){function a(){try{var d=document;"
+         "if(!d||!d.documentElement){setTimeout(a,60);return;}"
+         "d.documentElement.setAttribute('data-theme','%@');"
+         "window.h5gg_is_dark=%@;}catch(e){}}a();})();",
+        dark ? @"dark" : @"light", dark ? @"true" : @"false"];
+    @try { [self evalJS:js]; } @catch (NSException* e) { }
+}
+
+// 注入最小交互样式：只保留「禁止误选文本、输入框可编辑」，不再强改颜色与字号
 -(void)injectThemeCSS {
     if (![NSThread isMainThread]) return;
-    // [v0.0.1] 主题 CSS 只用于 H5GG 自带的菜单页；用户运行的 HTML 与定制插件页面
-    // 保持作者原始样式，不再被强制改色（也是「多余的遮挡层」的一部分）。
     if (!self.themeCSSAllowed) return;
     NSString* css =
     @"(function(){"
      "try{"
      "if(window.__h5ggCSS)return;"
-     // [v0.0.1] didCreateJavaScriptContext 触发时 DOM 可能尚未建立
-     // （document.documentElement 为 null），正是
-     // 「JS错误: null is not an object (evaluating 'document.documentElement.appendChild')」
-     // 的来源。等待 DOM 就绪后再重试，自身异常一律吞掉，不再触发错误弹窗。
      "function apply(){"
        "try{"
          "if(window.__h5ggCSS)return;"
          "if(typeof document==='undefined'||!document||!document.documentElement){setTimeout(apply,60);return;}"
          "window.__h5ggCSS=1;"
          "var s=document.createElement('style');s.type='text/css';"
-         "s.textContent='"
-       "html,body{background:#0e1016!important;color:#e8eaf0!important;"
-         "font-family:-apple-system,HelveticaNeue!important;"
-         "-webkit-text-size-adjust:100%!important;margin:0!important;padding:6px!important;}"
-       "h1,h2,h3,h4{color:#8fe9ff!important;font-size:14px!important;margin:6px 0!important;}"
-       "div,p,span,label,td{font-size:12px!important;line-height:1.45!important;}"
-       "input,textarea,select{background:#1a1f2b!important;color:#e8eaf0!important;"
-         "border:1px solid rgba(255,255,255,.14)!important;border-radius:8px!important;"
-         "padding:4px 8px!important;font-size:12px!important;box-sizing:border-box!important;}"
-       "button,.btn,input[type=button],input[type=submit]{background:#2b3142!important;"
-         "color:#e8eaf0!important;border:0!important;border-radius:8px!important;"
-         "padding:5px 10px!important;font-size:12px!important;margin:2px 3px 2px 0!important;}"
-       "button:active,.btn:active{background:#7a5cf5!important;}"
-       "a{color:#7fd7ff!important;}"
-       "hr{border:0;border-top:1px solid rgba(255,255,255,.10)!important;margin:6px 0!important;}"
-       "::-webkit-scrollbar{width:4px;height:4px;}"
-       "::-webkit-scrollbar-thumb{background:rgba(255,255,255,.20);border-radius:2px;}"
-       // [v14 输入修复] 只对非输入元素禁用选择，输入框显式恢复
-       "*{ -webkit-user-select:none; -webkit-touch-callout:none; }"
-       "input,textarea,[contenteditable]{ -webkit-user-select:text!important; -webkit-touch-callout:default!important; }"
-       "';"
+         "s.textContent='*{ -webkit-user-select:none; -webkit-touch-callout:none; }"
+         "input,textarea,[contenteditable]{ -webkit-user-select:text!important; -webkit-touch-callout:default!important; }';"
          "document.documentElement.appendChild(s);"
        "}catch(e){}"
      "}"

@@ -37,6 +37,8 @@ Uninstall the previous version before installing.
 - **Settings button layout fixed.** Button rows are computed from the actual button count so the added button no longer overlaps or clips 「清空收藏」.
 - **Embedded Lua engine removed (including all simulated `gg.*` APIs).** Only the host Lua bridge (`LuaBridge.mm`) remains, with version-pointer scan + 9-point state validation, native `getglobal`+`type` game check, per-execution state self-heal, auto-bootstrap on entering the Bridge tab, and correct 0.16.9 RVA. The Native Lua console is host-Lua only.
 - **Running an HTML/JS file shows it in a transparent draggable WebView popup** (original H5GG behavior): no full-screen cover, no white backdrop, the floating button stays visible, and the window can be dragged or resized through the usual `setWindowScale` / `setWindowSize` APIs.
+- **iOS 17 keyboard-focus crash fixed.** Tapping the floating button while a WebView input is focused crashed in `FloatWindow setHidden:` (`UIThreadSafeNode _isWritingToolsActive` unrecognized selector). Hiding now resigns the first responder / dismisses the keyboard first, with an `@try/@catch` guard.
+- **Unified typography & theme colors.** The Studio page (Index.html) now uses a single 4-step font scale (10 / 11 / 12 / 13 px) and the same blue/orange accent palette as the native UI (no more purple/cyan), plus a light theme (`data-theme=light`) driven by the native Dark/Light/System setting. Injected CSS no longer forces colors/sizes.
 - **Version always `0.0.1`.** The UI/IDE reports `0.0.1`; `require()` no longer raises a version error.
 
 ## Native UI — 7-tab adaptive workbench

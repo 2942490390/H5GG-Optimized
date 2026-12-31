@@ -26,6 +26,7 @@ extern UIWindow* floatWindow;
 extern FloatMenu* floatH5;
 extern GVData* PGVSharedData;
 extern UIView* gNativePanel;
+extern void H5GGApplyThemeToWeb(void);
 void showFloatWindow(bool show);
 
 @class H5GGTabBarController;
@@ -1438,6 +1439,7 @@ static dispatch_queue_t H5GGSearchQueue(void)
 
 - (void)themeChanged {
     [H5GGTheme setStyle:(H5GGThemeStyle)self.themeSel.selectedSegmentIndex];
+    H5GGApplyThemeToWeb();   // [v0.0.1] 同步脚本页（WebView）主题
     // [v0.0.1] 主题切换交给 reloadForTheme 做平滑淡出/淡入过渡
     if (self.owner && [self.owner respondsToSelector:@selector(reloadForTheme)])
         [self.owner performSelector:@selector(reloadForTheme)];
@@ -1871,6 +1873,7 @@ static void H5GGReinstallNativeUI(NSInteger tab)
         [vc.view setNeedsLayout];
     }
     [vc showTab:tab];
+    H5GGApplyThemeToWeb();   // [v0.0.1] 重建后同步脚本页主题
 }
 
 #endif /* H5GG_NativeUI_h */
