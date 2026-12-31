@@ -105,20 +105,46 @@ LIBCXX_INCLUDE=/path/to/libcxx/include \
 separate translation unit. Produces `build/H5GG.dylib`,
 `build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb`, `build/TrollStore_H5GG_0.0.1.tipa`.
 
-### B. Theos (macOS / jailbreak toolchain)
-```bash
-make clean && make package
+## Repository layout
+
 ```
+.
+├── build_ios.sh              # cross-compile H5GG.dylib + jailbreak .deb
+├── build_trollstore.sh       # package TrollStore .tipa
+├── CHECKSUMS-0.0.1.txt
+├── LICENSE
+├── README.md
+├── src/
+│   ├── Tweak.mm              # dylib entry: constructor, float window, JS actions
+│   ├── core/                 # engine: h5gg.h, MemScan.h, LuaBridge.mm/.h, H5GGStore.h,
+│   │                         #         H5GGEventCatalog.h, makeDYLIB.h, Localized.h, version.h
+│   ├── ui/                   # native workbench: H5GGNativeUI.h, H5GGUIBase.h, H5GGMemoryUI.h,
+│   │                         #   H5GGAlert.h, H5GGRunner.h, FloatMenu.h, FloatWindow.h, FloatButton.h,
+│   │                         #   WindowManager.h, LuaConsole.h, TopShow.h, ModalShow.h, makeWindow.h
+│   ├── globalview/           # floating-app (BackgrounderAction) module
+│   └── vendor/               # incbin.h, ldid-master/
+├── web/                      # embedded at build time: Index.html, Index-en.html, initial.js, jquery.min.js
+├── resources/                # embedded at build time: icon.png, H5ICON_STUB_FILE, H5MENU_STUB_FILE
+├── packaging/                # control, app.entitlements, layout/, appstand/, h5ggapp-src/
+├── examples/                 # HTML5/, JavaScript/, h5frida/
+├── docs/                     # UI-DESIGN.md, LUA_BRIDGE_ANALYSIS.md, h5gg-js-doc(.en).js
+└── build/                    # H5GG.dylib, com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb, TrollStore_H5GG_0.0.1.tipa
+```
+
+`web/*` and `resources/*` are embedded into the dylib by `INCTXT` / `INCBIN`
+(see `src/Tweak.mm`, `src/ui/FloatMenu.h`, `src/core/makeDYLIB.h`); the build script
+runs from the repository root so those relative paths resolve.
 
 ## Documents
 
-- [H5GG JavaScript Engine Document](/h5gg-js-doc-en.js)
-- [API-Reference.md](API-Reference.md) — full JS / bridge API syntax
-- [LUA_BRIDGE_ANALYSIS.md](LUA_BRIDGE_ANALYSIS.md) — dylib reverse engineering & bridge implementation
-- [UI-DESIGN.md](UI-DESIGN.md) — UI architecture
-- [ANALYSIS.md](ANALYSIS.md) — memory engine optimization
-- [examples-JavaScript/LuaBridge-Demo.js](examples-JavaScript/LuaBridge-Demo.js) — full bridge flow
-- [examples-HTML5/Sky-Event-Console.html](examples-HTML5/Sky-Event-Console.html) — game event script example
+- [docs/UI-DESIGN.md](docs/UI-DESIGN.md) — native UI architecture
+- [docs/LUA_BRIDGE_ANALYSIS.md](docs/LUA_BRIDGE_ANALYSIS.md) — host Lua bridge design & analysis
+- [docs/h5gg-js-doc-en.js](docs/h5gg-js-doc-en.js) — H5GG JavaScript engine documentation
+- [docs/h5gg-js-doc.js](docs/h5gg-js-doc.js) — 同上（中文）
+- [examples/JavaScript/LuaBridge-Demo.js](examples/JavaScript/LuaBridge-Demo.js) — full bridge flow
+- [examples/JavaScript/fixInputCrashes.js](examples/JavaScript/fixInputCrashes.js) — input crash notes
+- [examples/HTML5/Sky-Event-Console.html](examples/HTML5/Sky-Event-Console.html) — game event script example
+- [examples/HTML5/LuaBridge-Console.html](examples/HTML5/LuaBridge-Console.html) — bridge console example
 
 ## H5GG supported 4 modes to run
 
@@ -126,7 +152,7 @@ make clean && make package
 2. tweak (deb) auto-load into all apps for jailbroken devices
 3. standalone app for jailbroken devices (iPad SlideOver+SplitView compatible)
 4. Float On Screen for jailbroken devices (iOS 11~14)
-5. [TrollStore special version](/appstand/packages/)
+5. [TrollStore special version](packaging/appstand/packages/)
 
 ## Dependences
 

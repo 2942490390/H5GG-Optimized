@@ -12,7 +12,7 @@ set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 VER="${H5GG_VERSION:-0.0.1}"
-APP_SRC="$ROOT/appstand/H5GGApp_layout/Applications/h5ggapp.app"
+APP_SRC="$ROOT/packaging/appstand/H5GGApp_layout/Applications/h5ggapp.app"
 STAGE="$ROOT/build/trollstore"
 PAYLOAD="$STAGE/Payload"
 APP="$PAYLOAD/h5ggapp.app"
@@ -54,7 +54,7 @@ print('   ', d['CFBundleIdentifier'], d['CFBundleShortVersionString'], d['CFBund
 PY
 
 echo "==> 签名"
-"$LDID" -S"$ROOT/app.entitlements" "$APP/h5ggapp"
+"$LDID" -S"$ROOT/packaging/app.entitlements" "$APP/h5ggapp"
 "$LDID" -S "$APP/H5GG.dylib"
 
 # tipa 就是"带 Payload/ 的 zip"；先删旧的再压，避免 zip 追加进旧条目

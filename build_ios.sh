@@ -4,6 +4,8 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# incbin/INCTXT 的 .incbin 路径相对当前工作目录，统一切到仓库根目录
+cd "$ROOT"
 SDK="${IOS_SDK:-/opt/ios-sdks/iPhoneOS13.7.sdk}"
 LIBCXX="${LIBCXX_INCLUDE:-/tmp/libcxx-git/include}"
 TARGET="arm64-apple-ios13.7"
@@ -17,7 +19,8 @@ CXXINC=""
 if [ -f "$LIBCXX/algorithm" ]; then CXXINC="-nostdinc++ -isystem $LIBCXX"; fi
 mkdir -p "$BUILD" "$DEBDIR/DEBIAN" "$DEBDIR/usr/lib"
 
-BASE="clang -target $TARGET -isysroot $SDK -mios-version-min=$MINVER -fvisibility=hidden -O2 -w -Wno-everything $CXXINC"
+INC="-I$ROOT/src -I$ROOT/src/core -I$ROOT/src/ui -I$ROOT/src/vendor"
+BASE="clang -target $TARGET -isysroot $SDK -mios-version-min=$MINVER -fvisibility=hidden -O2 -w -Wno-everything $CXXINC $INC"
 OBJC="$BASE -std=c++11 -fobjc-arc -fobjc-runtime=ios-$MINVER"
 
 echo "==> 清理旧目标文件"
@@ -37,12 +40,12 @@ compile() {
 }
 
 # Objective-C++ / C++ 源文件
-for src in Tweak.mm LuaBridge.mm ldid-master/ldid.cpp; do
+for src in src/Tweak.mm src/core/LuaBridge.mm src/vendor/ldid-master/ldid.cpp; do
     compile "$src" $OBJC
 done
 
 # C 源文件（lookup2）
-for src in ldid-master/lookup2.c; do
+for src in src/vendor/ldid-master/lookup2.c; do
     compile "$src" $BASE
 done
 
@@ -62,8 +65,8 @@ if command -v ldid >/dev/null 2>&1; then
     ldid -S "$OUT"
 else
     printf 'int ldid_main(int, char**);\nint main(int argc, char** argv){ return ldid_main(argc, argv); }\n' > /tmp/ldidmain.cpp
-    gcc -O2 -w -c "$ROOT/ldid-master/lookup2.c" -o /tmp/h5gg-lookup2.o \
-        && g++ -O2 -w -DLDID_NOSMIME -DLDID_NOPLIST "$ROOT/ldid-master/ldid.cpp" /tmp/h5gg-lookup2.o /tmp/ldidmain.cpp -lcrypto -o /tmp/h5gg-ldid \
+    gcc -O2 -w -c "$ROOT/src/vendor/ldid-master/lookup2.c" -o /tmp/h5gg-lookup2.o \
+        && g++ -O2 -w -DLDID_NOSMIME -DLDID_NOPLIST "$ROOT/src/vendor/ldid-master/ldid.cpp" /tmp/h5gg-lookup2.o /tmp/ldidmain.cpp -lcrypto -o /tmp/h5gg-ldid \
         && /tmp/h5gg-ldid -S "$OUT" \
         || echo "警告: ldid 签名失败，请在越狱设备上手动执行 ldid -S"
 fi
