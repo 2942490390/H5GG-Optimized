@@ -828,10 +828,14 @@
             },
             sig: 'h5gg.searchFuzzy([difference, sign])'
         }, arguments);
-        if (b.sign !== '=' && b.sign !== '!=' && b.sign !== '<' && b.sign !== '>') {
+        var fsign = b.sign;
+        // GG fuzzy constants reuse the regular SIGN bits: map <= / >= to fuzzy < / >
+        if (fsign === '<=') fsign = '<';
+        else if (fsign === '>=') fsign = '>';
+        if (fsign !== '=' && fsign !== '!=' && fsign !== '<' && fsign !== '>') {
             fail('searchFuzzy', '"sign" must be =, !=, < or >, got "' + b.sign + '"');
         }
-        var n = N.searchFuzzy(b.difference, b.sign);
+        var n = N.searchFuzzy(b.difference, fsign);
         if (n === -2) runtimeError('searchFuzzy', 'no fuzzy snapshot; call h5gg.startFuzzy() first');
         if (n === -3) runtimeError('searchFuzzy', 'target process changed; call h5gg.startFuzzy() again');
         if (n < 0) nativeFail('searchFuzzy', n, 'fuzzy search');
