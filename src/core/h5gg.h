@@ -872,8 +872,14 @@ static volatile int gH5GGPtrScanCancel = 0;
         self.lastSearchType = type;
         [H5GGToastProxy show:[NSString stringWithFormat:@"邻近搜索命中 %d 条", found]];
     } else if (found == 0) {
-        // 0 命中时引擎已回滚到原结果集，用户可以换类型 / 加大范围再试
-        H5GGAlert(Localized(@"附近没有该数值。已保留原结果，可换类型或加大范围再试。"));
+        // 0 命中时引擎已回滚到原结果集，用户可以换类型 / 加大范围再试。
+        // 顺带把实际窗口大小告诉用户（win = range 向上对齐类型宽度 + len）
+        int nlen = JJ_Search_Type_Len[jjtype];
+        size_t unit = (size_t)(nlen > 0 ? nlen : 1);
+        unsigned int win = (unsigned int)(searchRange - (searchRange % unit) + unit);
+        NSString* msg = [NSString stringWithFormat:
+                         Localized(@"附近没有该数值(窗口±0x%X)。已保留原结果，可换类型或加大范围再试。"), win];
+        H5GGAlert(msg);
     } else {
         // -1：没有可收窄的结果集 / 类型非法（防御分支，正常流程到不了这里）
         H5GGAlert(Localized(@"当前列表为空：请先搜索，或点「清空」重新开始"));

@@ -1,11 +1,11 @@
 # H5GG v0.0.1
 
 ## MD5
-53066352af2ef63c14b3c73c6bad654b  build/H5GG.dylib
-c749e7ac8b1113c8041d016b8015068a  build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb
-0deb6a131b3eb68d079613e8eeaf296b  build/TrollStore_H5GG_0.0.1.tipa
+eaee2f95158fe8fa7f23e1a64b239b4f  build/H5GG.dylib
+115963a4cf6a7b5bd2b49ee09e831e37  build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb
+28576866632bf7d08f1213055c0cb3d5  build/TrollStore_H5GG_0.0.1.tipa
 
 ## SHA-256
-ba55e9361bf7c2cde976ed8f2f008e7e6293c8b8af9d202ea737a4ae76596e41  build/H5GG.dylib
-37c2e75c573ebca161e0ad862c5246f67ad21043d708a4892f24e1a2061be265  build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb
-aa2cf429701055e1b4c35b7784bd8ce4e3bebaf4ac1eb3f14e603ff9b60a8b8b  build/TrollStore_H5GG_0.0.1.tipa
+c423a142f1c8a232a6d5f0ebaabd1beb6a60fc23f85ee922813c7e9a43f1b52b  build/H5GG.dylib
+827f970a8bdc0b475e56d021fb0bab82d0b6fd381d5f7c46bbd0c8bb4a8dcf38  build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb
+db3f5cb2ad9854c9a81eaf6da1db01c603282d4861786b823636e99251c31ff7  build/TrollStore_H5GG_0.0.1.tipa

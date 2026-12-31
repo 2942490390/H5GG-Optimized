@@ -98,9 +98,16 @@ h5gg.searchGroup({ values, type, from, to })
 
 h5gg.searchNearby(value, type, range)
 h5gg.searchNearby({ value, type, range })
-    Nearby search: scans +/-range bytes around current results for value (type may
-    change); results are new hits plus neighboring old results. range must be
-    0x-prefixed hex in 2..4096; requires an existing result set. Returns undefined.
+    Nearby search (window semantics identical to original H5GG):
+    - For every old address s it scans [s - win, s + win); win = range rounded up to
+      the type width, then +len (e.g. range='0x100', I32 -> win=0x104).
+    - Hits form the new result set; old addresses within (h - win - len, h + win) of
+      any hit are merged back with their OWN type (cross-type display stays correct).
+    - range must be 0x-prefixed hex in 2..4096; requires an existing result set;
+      returns undefined.
+    - 0 hits keeps the old results and alerts (original H5GG silently emptied the
+      list). The alert means the value is really outside every window: change the
+      type or increase range and retry.
 
 h5gg.getResults(maxCount, skipCount)
 h5gg.getResults(maxCount, skip, addressMin, addressMax, valueMin, valueMax, type, fractional, pointer)

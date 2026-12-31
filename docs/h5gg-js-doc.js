@@ -92,9 +92,14 @@ h5gg.searchGroup({ values, type, from, to })
 
 h5gg.searchNearby(value, type, range)
 h5gg.searchNearby({ value, type, range })
-    邻近搜索：在当前结果地址 ±range 字节窗口内搜索 value（可换类型），
-    命中后以「新命中 + 邻近旧结果」组成新结果集；range 必须是 0x 十六进制
-    且 2~4096；要求已有搜索结果。返回 undefined。
+    邻近搜索（窗口语义与原版 H5GG 完全一致）：
+    · 对每个旧地址 s 扫描 [s - win, s + win)；win = range 向上对齐到类型宽度
+      后再 +len（例：range='0x100'、I32 → win=0x104）；
+    · 命中的地址组成新结果集；与任一命中距离在 (h - win - len, h + win) 内的
+      旧地址按原版语义合并保留，且保留它们自己的类型（跨类型显示不错乱）；
+    · range 必须是 0x 十六进制且 2~4096；要求已有搜索结果；返回 undefined；
+    · 0 命中时保留原结果并弹提示（原版会直接清空结果，这里更友好）。
+      提示出现说明该值确实不在任何当前结果的窗口内：可换类型或加大 range 再试。
 
 h5gg.getResults(maxCount, skipCount)
 h5gg.getResults(maxCount, skip, addressMin, addressMax, valueMin, valueMax, type, fractional, pointer)
