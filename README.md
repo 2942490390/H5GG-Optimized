@@ -30,12 +30,14 @@ Uninstall the previous version before installing.
 ## What's new in v0.0.1
 
 - **「制作 dylib 插件」 button restored on the Settings page** (`复位窗口 · 显示悬浮球 · 隐藏面板 · 制作dylib插件 · 关于`). Pick an icon (≤512 KB) and an HTML menu (≤2 MB); `makeTweak:with:` replaces `H5ICON_STUB_FILE` / `H5MENU_STUB_FILE` inside `H5GG.dylib` and re-signs with `ldid -S`, exactly like the original H5GG.
-- **Custom dylib shows ONLY your HTML page.** A built custom dylib is detected at startup via the stub hashes; the native search/workbench TabBar is **not** installed — the floating window hosts only your `H5Menu.html` (identical to original H5GG behavior).
+- **Custom dylib shows ONLY your HTML page.** A built custom dylib is detected at startup via the stub marker (no `NSString.hash`); the native search/workbench TabBar is **not** installed — the floating window hosts only your `H5Menu.html` (identical to original H5GG behavior).
 - **Real-time orientation updates.** Orientation / status-bar / screen-change notifications trigger immediate panel relayout and page refresh; portrait uses a bottom capsule, landscape a left rail.
 - **Theme system fixed.** Dark / Light / Follow-System now use explicit colors instead of system dynamic colors (manual selection actually takes effect), **Light theme is pure white**, and switching animates with a cross-fade transition.
 - **Nearby search keeps exact-search results.** Restored the original behavior: old results near a new hit are merged back into the result set instead of being discarded.
 - **Settings button layout fixed.** Button rows are computed from the actual button count so the added button no longer overlaps or clips 「清空收藏」.
-- **Embedded Lua engine removed.** Only the host Lua bridge (`LuaBridge.mm`) remains, with version-pointer scan + 9-point state validation, native `getglobal`+`type` game check, per-execution state self-heal, auto-bootstrap on entering the Bridge tab, and correct 0.16.9 RVA.
+- **Embedded Lua engine removed (including all simulated `gg.*` APIs).** Only the host Lua bridge (`LuaBridge.mm`) remains, with version-pointer scan + 9-point state validation, native `getglobal`+`type` game check, per-execution state self-heal, auto-bootstrap on entering the Bridge tab, and correct 0.16.9 RVA. The Native Lua console is host-Lua only.
+- **Running an HTML/JS file shows it in a transparent draggable WebView popup** (original H5GG behavior): no full-screen cover, no white backdrop, the floating button stays visible, and the window can be dragged or resized through the usual `setWindowScale` / `setWindowSize` APIs.
+- **Version always `0.0.1`.** The UI/IDE reports `0.0.1`; `require()` no longer raises a version error.
 
 ## Native UI — 7-tab adaptive workbench
 

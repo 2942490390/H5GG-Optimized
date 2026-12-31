@@ -25,7 +25,6 @@ NSString* H5GGLuaConsoleExec(NSString* code);
 @interface H5GGLuaConsoleView : UIView <UITextViewDelegate>
 @property (nonatomic, strong) UITextView* codeView;
 @property (nonatomic, strong) UITextView* outputView;
-@property (nonatomic, strong) UISegmentedControl* modeSwitch;
 @property (nonatomic, strong) UIButton* runBtn;
 @property (nonatomic, strong) UIButton* clearBtn;
 @property (nonatomic, strong) UIButton* closeBtn;
@@ -33,7 +32,6 @@ NSString* H5GGLuaConsoleExec(NSString* code);
 @property (nonatomic, strong) UILabel* titleLabel;
 @property (nonatomic, strong) NSMutableArray<NSString*>* history;
 @property (nonatomic, assign) NSInteger historyIndex;
-@property (nonatomic, assign) BOOL hostMode;
 @property (nonatomic, assign) BOOL embedded;
 @end
 
@@ -54,7 +52,7 @@ static UIWindow* gLuaConsoleWindow = nil;
         self.historyIndex = -1;
 
         self.titleLabel = [[UILabel alloc] init];
-        self.titleLabel.text = @"Lua Console";
+        self.titleLabel.text = @"Host Lua Console";
         self.titleLabel.font = [H5GGTheme font:11.5 bold:YES];
         self.titleLabel.textColor = [H5GGTheme accent2];
         [self addSubview:self.titleLabel];
@@ -71,26 +69,12 @@ static UIWindow* gLuaConsoleWindow = nil;
         self.closeBtn = [self smallBtn:@"✕" bg:[H5GGTheme card2]];
         [self.closeBtn addTarget:self action:@selector(closeConsole) forControlEvents:UIControlEventTouchUpInside];
 
-        self.modeSwitch = [[UISegmentedControl alloc] initWithItems:@[@"gg.* 内嵌", @"宿主 Lua"]];
-        self.modeSwitch.selectedSegmentIndex = 0;
-        self.modeSwitch.tintColor = [H5GGTheme accent];
-        if (@available(iOS 13.0, *)) {
-            self.modeSwitch.selectedSegmentTintColor = [H5GGTheme accent];
-            [self.modeSwitch setTitleTextAttributes:@{NSForegroundColorAttributeName:[UIColor whiteColor],
-                                                      NSFontAttributeName:[H5GGTheme font:9.5 bold:YES]}
-                                           forState:UIControlStateSelected];
-            [self.modeSwitch setTitleTextAttributes:@{NSForegroundColorAttributeName:[H5GGTheme text2],
-                                                      NSFontAttributeName:[H5GGTheme font:9.5 bold:NO]}
-                                           forState:UIControlStateNormal];
-        }
-        [self.modeSwitch addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
-        [self addSubview:self.modeSwitch];
 
         self.codeView = [[UITextView alloc] init];
         self.codeView.backgroundColor = [H5GGTheme card];
         self.codeView.textColor = [H5GGTheme text];
         self.codeView.font = [H5GGTheme mono:11 bold:NO];
-        self.codeView.text = @"print('hello from H5GG Lua', gg and gg.version())";
+        self.codeView.text = @"print(type(game))";
         self.codeView.delegate = self;
         self.codeView.autocapitalizationType = UITextAutocapitalizationTypeNone;
         self.codeView.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -163,8 +147,7 @@ static UIWindow* gLuaConsoleWindow = nil;
     self.runBtn.frame = CGRectMake(bx - bw - 4, y, bw + 4, bh);
     y += bh + 4;
 
-    self.modeSwitch.frame = CGRectMake(pad, y, MIN(220, w - 2*pad), 24);
-    y += 28;
+    y += 4;
 
     CGFloat rest = MAX(80, h - y - pad);
     CGFloat codeH = MAX(54, rest * 0.36);
@@ -190,18 +173,6 @@ static UIWindow* gLuaConsoleWindow = nil;
         [self.outputView scrollRangeToVisible:NSMakeRange(self.outputView.text.length - 1, 1)];
 }
 
-- (void)modeChanged:(UISegmentedControl*)seg
-{
-    self.hostMode = (seg.selectedSegmentIndex == 1);
-    if (self.hostMode) {
-        self.codeView.text = @"local e = game:eventBarn():AddEventByMetaName('AvatarChargeEnergy')\ne:addAmount(1.0); e:duration(1.0); e:chargeBreath(true); e:Start(0)";
-        [self appendLine:@"已切换到宿主游戏 Lua（需先完成桥接初始化）" isError:NO];
-    } else {
-        self.codeView.text = @"print('hello from H5GG Lua', gg and gg.version())";
-        [self appendLine:@"已切换到内嵌 gg.* 引擎" isError:NO];
-    }
-}
-
 - (void)runCode
 {
     NSString* code = self.codeView.text ?: @"";
@@ -210,25 +181,19 @@ static UIWindow* gLuaConsoleWindow = nil;
     [self.history addObject:code];
     self.historyIndex = self.history.count - 1;
 
-    if (self.hostMode) {
-        // [v15] 修复控制台报错：旧版这里调用 H5GGLuaConsoleExec()，而该函数内部用
-        // 全局 gLuaConsole.hostMode 判断模式——嵌入在原生 Tab 里的控制台并不是
-        // gLuaConsole，导致模式判断错位、宿主 Lua 代码被送进内嵌 gg 引擎而报错。
-        // 直接用当前实例的 hostMode 决定，并直接走桥接执行，彻底消除错判。
-        NSString* err = nil;
-        @try {
-            err = [h5gg luaBridgeExec:code];
-        } @catch (NSException* e) {
-            err = [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"];
-        }
-        if (!h5gg.targetpid && !err.length)
-            err = @"未选择目标进程，或桥接未初始化（请到「桥接」页点初始化/扫描/设置State）";
-        if (err.length) [self appendLine:err isError:YES];
-        else [self appendLine:@"宿主 Lua 执行成功" isError:NO];
-    } else {
-        [self appendLine:@"宿主 Lua 桥接未就绪（请先初始化桥接并绑定 lua_State）" isError:YES];
+    // 只保留宿主游戏 Lua 桥接执行路径
+    NSString* err = nil;
+    @try {
+        err = [h5gg luaBridgeExec:code];
+    } @catch (NSException* e) {
+        err = [NSString stringWithFormat:@"异常: %@", e.reason ?: @"unknown"];
     }
+    if (!h5gg.targetpid && !err.length)
+        err = @"未选择目标进程，或桥接未初始化（请到「桥接」页点初始化/扫描/设置State）";
+    if (err.length) [self appendLine:err isError:YES];
+    else [self appendLine:@"宿主 Lua 执行成功" isError:NO];
 }
+
 
 - (void)clearOutput { self.outputView.text = @""; }
 

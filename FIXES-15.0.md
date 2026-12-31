@@ -109,7 +109,7 @@ v15 将 `H5GGTheme` 全部改为系统动态色（旧的紫蓝玻璃色值删除
 **根因**：嵌入原生 Tab 的控制台（`H5GGConsoleVC` 里的 `H5GGLuaConsoleView`）不是全局
 `gLuaConsole` 实例；`H5GGLuaConsoleExec()` 内部却用 `gLuaConsole.hostMode` 判断执行模式。
 当用户在嵌入控制台切到“宿主 Lua”执行时，全局判断读到的是浮窗控制台（或未创建），
-模式错判 → 宿主代码被送进内嵌 gg 引擎 → 报错。
+模式错判 → 宿主代码被送进错误的执行路径 → 报错。
 
 **修复**：
 - `runCode` 的宿主分支直接用**当前实例** `self.hostMode` 决定，直接调 `[h5gg luaBridgeExec:]`；

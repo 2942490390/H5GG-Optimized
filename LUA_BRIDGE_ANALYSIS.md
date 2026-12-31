@@ -2,7 +2,7 @@
 
 > 分析对象：`归档.zip` 内的 `Lua.dylib` 与 `lua 事件.dylib`（均为 arm64 Mach-O dylib，约 1.1MB）
 > 分析工具：`llvm-objdump --macho --disassemble`、`llvm-nm`、`strings`
-> 产出：H5GG 新增 `H5GGLuaBridge` 模块，复刻其 Lua 执行器原理并暴露为 `h5gg.*` / `gg.*` API
+> 产出：H5GG 新增 `H5GGLuaBridge` 模块，复刻其 Lua 执行器原理并暴露为 `h5gg.*` API
 > 构建产物：`build/H5GG.dylib`、`build/com.test.h5gg.optimized_0.0.1_iphoneos-arm.deb`
 
 ---
@@ -163,7 +163,7 @@ H5GG 的 `kH5GGEventHelpers` 常量还原并通用化了这段脚本（去掉硬
 | 偏移硬编码、仅适配 Sky 特定版本 | `useProfile("sky-7.9")` + `setOffsets(dict)` 可配置任意游戏/版本 |
 | 仅进程内 | 增加 `dlsym` 自动发现 + 跨进程只读探测（跨进程执行会被安全拒绝） |
 | FF 类硬编码事件名表 | helper 脚本通用化，事件名由调用方传入 |
-| 无对外 API（仅 UI 点击） | 完整暴露给 JS（`h5gg.*`）与 Lua（`gg.*`） |
+| 无对外 API（仅 UI 点击） | 完整暴露给 JS（`h5gg.*`） |
 
 ---
 

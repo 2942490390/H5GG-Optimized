@@ -409,7 +409,7 @@ class JJMemoryEngine
     float float_tolerance;
     int lastNumberType;
     bool resultLimitHit;
-    uint64_t rangeMask;                 // gg.setRanges 使用的区域掩码
+    uint64_t rangeMask;                 // 搜索区域掩码
 
     // 页保护缓存：避免 setValue 高频调用反复 mach_vm_region
     struct ProtCacheEntry { uint64_t page; vm_prot_t prot; uint64_t stamp; };
@@ -1172,7 +1172,7 @@ public:
         return readMemory(buf, addr, len);
     }
 
-    // 批量读取：gg.getValues 使用，一次遍历完成
+    // 批量读取：一次遍历完成
     bool JJReadValues(void* outBuf, const uint64_t* addrs, const int* types, size_t count, size_t stride)
     {
         for (size_t i = 0; i < count; i++) {
@@ -1236,7 +1236,7 @@ public:
         return ok;
     }
 
-    // 批量写入：gg.setValues / 锁值脚本使用
+    // 批量写入
     int JJWriteValues(const void* values, const uint64_t* addrs, const int* types, size_t count, size_t stride)
     {
         int ok = 0;
@@ -1333,7 +1333,7 @@ public:
     }
 
     // [v13] 用地址集合替换当前结果集：
-    //   gg.loadResults / gg.searchFuzzy / gg.getSelectedResults 的编辑都走这里。
+    //   结果集编辑（写入/批量修改）都走这里。
     // 性能：地址先排序，再按 region 归组，避免逐条 mach_vm_region（10 万条能省 99% 系统调用）。
     void JJSetResults(const uint64_t* addrs, const int* types, size_t count)
     {

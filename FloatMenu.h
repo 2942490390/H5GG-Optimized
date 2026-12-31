@@ -302,6 +302,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     NSLog(@"injectJS...");
     
     self.jscontext[@"h5gg_internel_version"] = @H5GG_VERSION;
+    self.jscontext[@"h5gg_version_string"] = @H5GG_VERSION_STR;
     
     NSDictionary* snapshot = nil;
     @synchronized (self.actions) { snapshot = [self.actions copy]; }

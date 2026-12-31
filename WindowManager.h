@@ -23,10 +23,12 @@
 extern FloatMenu* floatH5;
 extern UIWindow* floatWindow;
 extern GVData* PGVSharedData;
-extern UIView* gNativePanel;   // 新版原生 UI 的悬浮面板容器
+extern UIView* gNativePanel;     // 新版原生 UI 的悬浮面板容器
+extern UIView* gRunnerContainer; // 运行 HTML 时的 WebView 浮窗（激活时作为布局目标）
 
-// 布局目标视图：优先原生面板，回退旧版 WebView（保持旧 API 兼容）
+// 布局目标视图：运行 HTML 时作用于 Runner 浮窗，其次原生面板，回退旧版 WebView
 static inline UIView* H5GGWinTargetView(void) {
+    if (gRunnerContainer) return gRunnerContainer;
     return (UIView*)(gNativePanel ? (UIView*)gNativePanel : (UIView*)floatH5);
 }
 

@@ -50,7 +50,7 @@ JSExportAs(searchGroup, -(void)searchGroup:(NSString*)values param2:(NSString*)t
 JSExportAs(getValue, -(NSString*)getValue:(NSString*)address param2:(NSString*)type);
 JSExportAs(setValue, -(BOOL)setValue:(NSString*)address param2:(NSString*)value param3:(NSString*)type);
 
-// 批量读写（gg.getValues / gg.setValues 的 JS 对应接口，显著减少桥接开销）
+// 批量读写（getValues / setValues，显著减少桥接开销）
 JSExportAs(getValues, -(NSArray*)getValues:(NSArray*)items);
 JSExportAs(setValues, -(int)setValues:(NSArray*)items);
 
@@ -145,8 +145,6 @@ JSExportAs(promptAsync, -(void)promptAsync:(NSString*)message def:(NSString*)def
 
 // 脚本文件（供内置 IDE 页面读写 Documents 下的 .lua/.js/.txt）
 -(NSArray*)listScriptFiles;
-// 内嵌 Lua 的 print 输出（HTML 控制台轮询消费）
--(NSArray*)pollLuaOutput;
 -(NSString*)readTextFile:(NSString*)path;
 JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString*)text);
 
@@ -171,12 +169,6 @@ JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString
 
 // 指针链扫描代次（用于取消上一次扫描）
 @property (assign) int pointerScanGen;
-// Lua print 输出缓冲（HTML 控制台轮询）
-@property (strong) NSMutableArray* luaOutputBuffer;
-
-// 追加一行 Lua print 输出（供 HTML IDE 轮询）
--(void)appendLuaOutput:(NSString*)line;
-
 // 指针链：异步逐层回溯（原生 UI 调用；progress 在后台线程，调用方自行切主线程）
 -(void)startPointerScan:(NSString*)address depth:(int)depth maxOffset:(int)maxOffset
                progress:(void(^)(int level, int found, BOOL finished))progress
@@ -184,7 +176,7 @@ JSExportAs(writeTextFile, -(BOOL)writeTextFile:(NSString*)path content:(NSString
 @end
 
 // 快速类型解析：避免原来最多 10 次 isEqualToString: 的开销
-// 支持 I8/U8/I16/U16/I32/U32/I64/U64/F32/F64 与 gg 数字类型
+// 支持 I8/U8/I16/U16/I32/U32/I64/U64/F32/F64
 static inline int H5GGFastGGType(NSString* type)
 {
     if (type.length < 2) return 0;
@@ -259,10 +251,8 @@ static volatile int gH5GGPtrScanCancel = 0;
 }
 
 -(BOOL)require:(double)minver {
-    if(H5GG_VERSION < minver) {
-        JSContext.currentContext.exception = [JSValue valueWithNewErrorFromMessage:Localized(@"当前H5GG版本过低") inContext:[JSContext currentContext]];
-        return NO;
-    }
+    // 版本号永久固定 0.0.1：不再做最低版本门槛，避免以版本号阻断脚本
+    (void)minver;
     return YES;
 }
 
@@ -1599,26 +1589,7 @@ static id H5GGRunnerShared(void)
     });
 }
 
--(void)appendLuaOutput:(NSString*)line
-{
-    if (!line.length) return;
-    @synchronized (self) {
-        if (!self.luaOutputBuffer) self.luaOutputBuffer = [NSMutableArray array];
-        [self.luaOutputBuffer addObject:line];
-        while (self.luaOutputBuffer.count > 200)
-            [self.luaOutputBuffer removeObjectAtIndex:0];
-    }
-}
 
--(NSArray*)pollLuaOutput
-{
-    @synchronized (self) {
-        if (!self.luaOutputBuffer.count) return @[];
-        NSArray* out = [self.luaOutputBuffer copy];
-        [self.luaOutputBuffer removeAllObjects];
-        return out;
-    }
-}
 
 -(NSArray*)listScriptFiles
 {

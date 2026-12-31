@@ -132,31 +132,39 @@ extern h5ggEngine* h5gg;
     if (!host) return;
 
     if (!self.container) {
-        // [v15.3] 纯 HTML 全屏窗口：复刻原版 H5GG 运行 HTML 的行为——
-        // 运行后整个窗口只保留 HTML 页面本身，不再叠加任何原生返回胶囊 / 标题 /
-        // 关闭按钮 / 悬浮球，做到「零遮挡」。原版里 HTML 通过 h5gg.close() 自行
-        // 退出；这里额外保留一个不可见的长按手势作为兜底（不占屏幕、不遮挡内容）。
-        self.container = [[UIView alloc] initWithFrame:host.bounds];
-        self.container.backgroundColor = [UIColor blackColor];
-        self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // [v0.0.1] 还原原版 H5GG：HTML 只在一个可拖动的 WebView 浮窗里运行，
+        // 不做全屏覆盖层、不设任何遮挡底色；WebView 透明背景，四周能看到游戏画面。
+        self.container = [[UIView alloc] initWithFrame:CGRectZero];
+        self.container.backgroundColor = [UIColor clearColor];
         self.container.clipsToBounds = YES;
+        self.container.layer.cornerRadius = 14;
 
-        // 不可见的返回兜底手势：长按 2.5s 回主界面。无按钮、无标题，不遮挡页面。
-        UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pageLongPress:)];
+        // 原版悬浮窗可拖动
+        UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc]
+                                       initWithTarget:self action:@selector(handlePan:)];
+        pan.cancelsTouchesInView = NO;
+        [self.container addGestureRecognizer:pan];
+
+        // 不可见的返回兜底手势：长按 2.5s 回主界面（不占屏、不遮挡内容）
+        UILongPressGestureRecognizer* lp = [[UILongPressGestureRecognizer alloc]
+                                            initWithTarget:self action:@selector(pageLongPress:)];
         lp.minimumPressDuration = 2.5;
         lp.cancelsTouchesInView = NO;
         [self.container addGestureRecognizer:lp];
     }
 
-    self.container.frame = host.bounds;
+    // 浮窗尺寸与主面板一致；由 H5GGWindowManager 统一管理（可被 setWindowScale 等调整）
+    self.container.frame = [H5GGWindowManager computeRectForSize:host.bounds.size];
+    gRunnerContainer = self.container;
 
     if (!self.webView) {
         self.webView = [[UIWebView alloc] initWithFrame:self.container.bounds];
         self.webView.delegate = self;
-        self.webView.backgroundColor = [UIColor blackColor];
-        self.webView.opaque = YES;                 // 纯 HTML 页面占满，不留任何原生底色
-        self.webView.scrollView.backgroundColor = [UIColor blackColor];
-        self.webView.scrollView.bounces = NO;      // 无回弹露底
+        // 透明 WebView：页面自身背景之外不产生任何底色遮挡
+        self.webView.backgroundColor = [UIColor clearColor];
+        self.webView.opaque = NO;
+        self.webView.scrollView.backgroundColor = [UIColor clearColor];
+        self.webView.scrollView.bounces = NO;
     }
     self.webView.frame = self.container.bounds;
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -166,11 +174,28 @@ extern h5ggEngine* h5gg;
     [host addSubview:self.container];
     [host bringSubviewToFront:self.container];
 
-    // [v15.3] 纯 HTML 窗口：隐藏悬浮球，运行期间屏幕上只有 HTML 页面。
-    // 关闭时恢复显示（见 performClose）。返回主界面靠 HTML 调 h5gg.close()
-    // 或不可见的长按手势，不再需要悬浮球置顶。
+    // 运行期间只显示 WebView 浮窗，隐藏主面板；悬浮球保持可见并置顶
+    if (gNativePanel) gNativePanel.hidden = YES;
     UIView* ball = [host viewWithTag:0x48554747];
-    if (ball) ball.hidden = YES;
+    if (ball) [host bringSubviewToFront:ball];
+}
+
+// 拖动 WebView 浮窗（结束/取消时把新位置同步回布局管理器）
+- (void)handlePan:(UIPanGestureRecognizer*)g
+{
+    UIView* v = self.container;
+    if (!v || !v.superview) return;
+    CGPoint t = [g translationInView:v.superview];
+    CGRect f = v.frame;
+    f.origin.x += t.x;
+    f.origin.y += t.y;
+    v.frame = f;
+    [g setTranslation:CGPointZero inView:v.superview];
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled ||
+        g.state == UIGestureRecognizerStateFailed) {
+        [H5GGWindowManager setRectX:f.origin.x y:f.origin.y w:f.size.width h:f.size.height];
+    }
 }
 
 - (void)pageLongPress:(UILongPressGestureRecognizer*)g
@@ -319,8 +344,9 @@ extern h5ggEngine* h5gg;
         // [v15.3] 纯 HTML 窗口：给页面一个不改原生 UI 也能退出的全局函数
         ctx[@"__h5gg_close"] = ^(void){ [h5gg closeRunner]; };
     }
-    ctx[@"__h5gg_version"] = @"15.3";
-    ctx[@"h5gg_internel_version"] = @12.0;
+    ctx[@"__h5gg_version"] = @H5GG_VERSION_STR;
+    ctx[@"h5gg_internel_version"] = @H5GG_VERSION;
+    ctx[@"h5gg_version_string"] = @H5GG_VERSION_STR;
 }
 
 - (NSString*)evalJS:(NSString*)code
@@ -387,10 +413,11 @@ extern h5ggEngine* h5gg;
             // 先清 window 对象内部的别名，再清顶层全局（含 window 本身）
             JSValue* win = ctx[@"window"];
             if (win) {
-                for (NSString* k in @[@"h5gg", @"gg", @"callH5GG"]) win[k] = nil;
+                for (NSString* k in @[@"h5gg", @"callH5GG"]) win[k] = nil;
             }
-            NSArray* keys = @[@"h5gg", @"gg", @"callH5GG", @"window", @"__h5gg_openURL",
-                              @"__h5gg_close", @"__h5gg_version"];
+            NSArray* keys = @[@"h5gg", @"callH5GG", @"window", @"__h5gg_openURL",
+                              @"__h5gg_close", @"__h5gg_version", @"h5gg_internel_version",
+                              @"h5gg_version_string"];
             for (NSString* k in keys) ctx[k] = nil;
             ctx.exceptionHandler = nil;
         } @catch (NSException* e) { }
@@ -409,10 +436,9 @@ extern h5ggEngine* h5gg;
     _didInject = NO;
     _closing = NO;
     self.pageTitle = nil;
-    // [v15.3] 关闭纯 HTML 窗口后恢复悬浮球显示，回到主界面。
-    UIWindow* host = H5GGAlertHostWindow();
-    UIView* ball = [host viewWithTag:0x48554747];
-    if (ball) ball.hidden = NO;
+    // [v0.0.1] 关闭 WebView 浮窗后恢复主面板显示（悬浮球全程保持可见）
+    gRunnerContainer = nil;
+    if (gNativePanel) gNativePanel.hidden = NO;
     [self.delegate runnerDidClose];
 }
 

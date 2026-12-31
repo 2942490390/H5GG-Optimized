@@ -97,6 +97,7 @@ FloatButton* floatBtn=NULL;
 FloatMenu* floatH5=NULL;
 h5ggEngine* h5gg = NULL;
 UIView* gNativePanel=NULL;   // 新版原生 UI 悬浮面板容器（WindowManager 操作目标）
+UIView* gRunnerContainer=NULL; // 运行 HTML 时的 WebView 浮窗容器（WindowManager 操作目标）
 
 NSThread* gWebThread=NULL;
 JSValue* gButtonAction=NULL;

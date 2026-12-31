@@ -503,32 +503,21 @@ body.dim .app{filter:brightness(.45)}
 
   /* ---------------- Templates ---------------- */
   var templates = [
-    { name: 'Search → rewrite', tag: 'LUA', desc: 'Search I32 and write all',
+    { name: 'Host Lua: env check', tag: 'LUA', desc: 'Check whether game is available',
       body: [
-        '-- find 9999 and change to 99999',
-        'gg.clearResults()',
-        'gg.searchNumber("9999", gg.TYPE_DWORD)',
-        'local n = gg.getResultsCount()',
-        'print("hits: " .. n)',
-        'gg.getResults(50)',
-        'gg.editAll("99999", gg.TYPE_DWORD)',
-        'print("write done")'
+        'local ok, t = pcall(function() return type(game) end)',
+        'print("pcall=" .. tostring(ok) .. " type(game)=" .. tostring(t))'
       ].join('\n') },
-    { name: 'Range search', tag: 'LUA', desc: 'Float range 1.0~2.0',
+    { name: 'Host Lua: globals', tag: 'LUA', desc: 'Count entries in _G',
       body: [
-        'gg.clearResults()',
-        'gg.searchNumber("1.0~2.0", gg.TYPE_FLOAT)',
-        'local r = gg.getResults(20)',
-        'for i = 1, #r do',
-        '  print(string.format("0x%X = %s", r[i].address, tostring(r[i].value)))',
-        'end'
+        'local n = 0',
+        'for k, v in pairs(_G) do n = n + 1 end',
+        'print("globals = " .. n)'
       ].join('\n') },
-    { name: 'Refine / nearby', tag: 'LUA', desc: 'Narrow down current results',
+    { name: 'Host Lua: eventBarn', tag: 'LUA', desc: 'Probe eventBarn API',
       body: [
-        'gg.searchNumber("100", gg.TYPE_DWORD)',
-        'gg.searchNumber("120", gg.TYPE_DWORD)   -- refine',
-        'gg.searchNumber("120", gg.TYPE_DWORD, false, gg.SIGN_EQUAL, 0, 0x100) -- nearby',
-        'print("remaining " .. gg.getResultsCount())'
+        'print("eventBarn = " .. tostring(game and game.eventBarn))',
+        'print("AddEvent = " .. tostring(game and game.eventBarn and game.eventBarn.AddEventByMetaName))'
       ].join('\n') },
     { name: 'JS: batch write', tag: 'JS', desc: 'getResults + setValues',
       body: [
@@ -729,7 +718,7 @@ body.dim .app{filter:brightness(.45)}
       }
       var n = h5gg.getResultsCount();
       chipRes.innerHTML = 'Results <b>' + n + '</b>';
-      engineState.textContent = 'v' + (window.h5gg_internel_version || '10') + ' · online';
+      engineState.textContent = 'v' + (window.h5gg_version_string || window.h5gg_internel_version || '0.0.1') + ' · online';
       stateDot.style.background = 'var(--ok)';
     } catch (e) {
       engineState.textContent = 'Status unavailable';
@@ -738,13 +727,6 @@ body.dim .app{filter:brightness(.45)}
   setInterval(poll, 1800);
 
   // print output from embedded Lua
-  setInterval(function(){
-    try {
-      if (typeof h5gg === 'undefined' || !h5gg || !h5gg.pollLuaOutput) return;
-      var lines = h5gg.pollLuaOutput() || [];
-      for (var i = 0; i < lines.length; i++) log(lines[i], 'out');
-    } catch (e) {}
-  }, 700);
 
   /* ---------------- Init ---------------- */
   log('H5GG Studio ready · pick Lua or JS, then press Run', 'sys');

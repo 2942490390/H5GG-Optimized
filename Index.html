@@ -431,7 +431,7 @@ body.dim .app{filter:brightness(.45)}
       el.className = 'on';
       lang = el.getAttribute('data-lang');
       currentName = currentName.replace(/\.(lua|js)$/i, lang === 'lua' ? '.lua' : '.js');
-      log('已切换到 ' + (lang === 'lua' ? 'Lua（gg.* / 引擎）' : 'JavaScript（h5gg.*）') + ' 模式', 'sys');
+      log('已切换到 ' + (lang === 'lua' ? 'Lua（宿主游戏）' : 'JavaScript（h5gg.*）') + ' 模式', 'sys');
       if (!code.value.replace(/\s+/g,'').length) loadTemplate(lang === 'lua' ? 0 : 1);
       syncStatus();
     };
@@ -511,32 +511,21 @@ body.dim .app{filter:brightness(.45)}
 
   /* ---------------- 模板 ---------------- */
   var templates = [
-    { name: '内存搜索 → 改写', tag: 'LUA', desc: '按 I32 搜索并批量写入',
+    { name: '宿主 Lua：环境检查', tag: 'LUA', desc: '查看 game 全局是否可用',
       body: [
-        '-- 搜索 9999 并改成 99999',
-        'gg.clearResults()',
-        'gg.searchNumber("9999", gg.TYPE_DWORD)',
-        'local n = gg.getResultsCount()',
-        'print("命中 " .. n .. " 条")',
-        'gg.getResults(50)',
-        'gg.editAll("99999", gg.TYPE_DWORD)',
-        'print("写入完成")'
+        'local ok, t = pcall(function() return type(game) end)',
+        'print("pcall=" .. tostring(ok) .. " type(game)=" .. tostring(t))'
       ].join('\n') },
-    { name: '数值范围搜索', tag: 'LUA', desc: '浮点区间 1.0~2.0',
+    { name: '宿主 Lua：遍历全局', tag: 'LUA', desc: '统计 _G 条目数',
       body: [
-        'gg.clearResults()',
-        'gg.searchNumber("1.0~2.0", gg.TYPE_FLOAT)',
-        'local r = gg.getResults(20)',
-        'for i = 1, #r do',
-        '  print(string.format("0x%X = %s", r[i].address, tostring(r[i].value)))',
-        'end'
+        'local n = 0',
+        'for k, v in pairs(_G) do n = n + 1 end',
+        'print("globals = " .. n)'
       ].join('\n') },
-    { name: '改善 / 邻近搜索', tag: 'LUA', desc: '二次筛选命中地址',
+    { name: '宿主 Lua：事件组件', tag: 'LUA', desc: '检查 eventBarn 接口',
       body: [
-        'gg.searchNumber("100", gg.TYPE_DWORD)',
-        'gg.searchNumber("120", gg.TYPE_DWORD)   -- 改善',
-        'gg.searchNumber("120", gg.TYPE_DWORD, false, gg.SIGN_EQUAL, 0, 0x100) -- 邻近',
-        'print("剩余 " .. gg.getResultsCount())'
+        'print("eventBarn = " .. tostring(game and game.eventBarn))',
+        'print("AddEvent = " .. tostring(game and game.eventBarn and game.eventBarn.AddEventByMetaName))'
       ].join('\n') },
     { name: 'JS：h5gg 批量写值', tag: 'JS', desc: 'getResults + setValues',
       body: [
@@ -759,22 +748,13 @@ body.dim .app{filter:brightness(.45)}
       }
       var n = h5gg.getResultsCount();
       chipRes.innerHTML = '结果 <b>' + n + '</b>';
-      engineState.textContent = 'v' + (window.h5gg_internel_version || '10') + ' · 引擎在线';
+      engineState.textContent = 'v' + (window.h5gg_version_string || window.h5gg_internel_version || '0.0.1') + ' · 引擎在线';
       stateDot.style.background = 'var(--ok)';
     } catch (e) {
       engineState.textContent = '状态读取失败';
     }
   }
   setInterval(poll, 1800);
-
-  // 内嵌 Lua 的 print 输出
-  setInterval(function(){
-    try {
-      if (typeof h5gg === 'undefined' || !h5gg || !h5gg.pollLuaOutput) return;
-      var lines = h5gg.pollLuaOutput() || [];
-      for (var i = 0; i < lines.length; i++) log(lines[i], 'out');
-    } catch (e) {}
-  }, 700);
 
   /* ---------------- 初始化 ---------------- */
   log('H5GG Studio 已就绪 · 选择 Lua 或 JS，写好代码点「运行」', 'sys');

@@ -1463,7 +1463,7 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
 
 // [v15.6] 在候选 state 上真实执行 `return type(game)`，返回结果字符串。
 // nil = 该状态不可执行；"table" = 确认为游戏主状态；其它 = 可执行但不是游戏状态。
-// [v16.5] 与参考源码 LuaStateHasGameGlobal 完全一致：用原生 lua_getglobal(L,"game")
+// 与参考源码 LuaStateHasGameGlobal 完全一致：用原生 lua_getglobal(L,"game")
 // + lua_type(L,-1) 判断，而不是 loadstring 自举脚本。这是「注入器能连、H5GG game=nil」
 // 的确切原因——loadstring 编译的 chunk 的 _ENV upvalue 有时看不到 game，
 // 但 lua_getglobal 直接查全局表一定能看到。
@@ -1784,7 +1784,7 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
     __block NSString* error = @"";
     dispatch_block_t work = ^{
         void* L = (void*)(uintptr_t)_luaState;
-        // [v16.5] 复刻参考源码 ExecuteLuaAsync 的 self-heal：在游戏线程上遍历候选，
+        // 复刻参考源码 ExecuteLuaAsync 的 self-heal：在游戏线程上遍历候选，
         // 用原生 getglobal(L,"game")+type 重新挑选能看到 game 的主状态并更新 gLuaState。
         // 这是「注入器连得上、H5GG game=nil」的另一关键差异——游戏运行中会切换主状态，
         // 缓存的 state 会失效，每次执行前重新校准才能一直命中真的那个。
