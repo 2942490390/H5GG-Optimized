@@ -1011,26 +1011,23 @@ public:
     }
 
     // =====================================================================
-    // 邻近搜索（Nearby / 附近筛选）
+    // 邻近搜索（Nearby / 附近筛选）—— 按上游 H5GG/H5GG MemScan.h 的逻辑还原
     //
-    //  语义与原版 H5GG 对齐：
-    //   · 窗口: win = range 向上对齐到类型宽度后再 +len；对每个旧地址 s 扫描
-    //     [s - win, s + win)（与原版 range -= range%len; range += len 一致）。
-    //   · 收窄: 命中的地址组成新结果集；与任一命中距离在 (h - win - len, h + win)
-    //     内的旧地址按原版语义合并保留（保留它们自己的类型，跨类型显示不再错乱）。
-    //   · 0 命中: 回滚到旧结果集并返回 0（原版会直接清空结果，这里保留是为了
-    //     "可以换类型/加大范围无限次重试"，UI 弹提示说明）。
+    //  上游原版 (https://github.com/H5GG/H5GG MemScan.h::JJNearBySearch):
+    //   1) win = range - range%len + len；对每个旧地址 s 扫描 [s-win, s+win)；
+    //   2) 同一 region 内相邻旧地址的窗口用 lastpos 合并，重叠部分只扫一次；
+    //   3) 每个窗口记录第一个命中 foundfirst 与最后一个命中 foundlast；
+    //   4) 旧结果从 lastold 开始检查：落在 (first-win, first+win) 或
+    //      (last-win, last+win) 内的旧地址合并保留（保留自身类型；types 为空时
+    //      用上次扫描类型 lastNumberType）；
+    //   5) 命中地址类型 = 本次 type；无命中的 region 丢弃。
     //
-    //  历史问题（用户反馈"临近搜索有时候出问题"）：
-    //   1) [v0.0.1] 合并旧结果的实现是「边遍历 nr->slides 边 push_back」，
-    //      旧地址 A 因靠近命中被合并后，又作为比较对象把靠近 A 的旧地址 B 拉进来，
-    //      连锁扩散 → 结果集几乎不收窄、甚至把整片旧结果都带回来；
-    //   2) 合并回来的旧地址被统一标记成"本次类型"，按新类型读旧地址显示垃圾值，
-    //      后续编辑/冻结会写错数据；
-    //   3) win 向下取整（右侧用 +len 补偿、左侧没有），左侧窗口比原版窄 len 字节，
-    //      目标恰好落在边界外时偶发 0 命中 → 弹"附近没有该数值"。
-    //   本次修复：窗口/保留条件完全对齐原版；合并只对照真实命中（两指针，不连锁）；
-    //   旧地址保留原类型。
+    //  与上游的刻意差异（都是修复，不是偏差）：
+    //   · 0 命中回滚旧结果并返回 0（上游直接清空结果，用户无法换类型重试）；
+    //   · 命中地址与旧地址同址时保留「新命中类型」（上游旧循环会覆盖成旧类型）；
+    //   · 结果集上限保护 kJJMaxResults（上游无上限）。
+    //  说明：旧实现（v0.0.1 早期）把合并写成「边遍历边 push_back」造成连锁扩散，
+    //  且旧地址统一标成新类型、窗口左侧少 len —— 均已按上游逻辑修正。
     // =====================================================================
     int JJNearBySearch(size_t range, const void* target, int type)
     {
@@ -1044,11 +1041,14 @@ public:
         // -1 = 当前没有可收窄的结果集（列表为空），调用方据此提示"请先搜索"
         if (!result || result->count == 0) return -1;
 
-        // 原版窗口: range -= range % len; range += len;
+        // 与上游一致：range -= range%len; range += len;
         size_t win = range;
         win -= win % (size_t)len;
         win += (size_t)len;
         if (win < (size_t)len) win = (size_t)len;
+
+        // 旧结果类型：首扫不记录 types 时，上游用 lastNumberType 回退
+        const int prevType = this->lastNumberType;
 
         Result* old = result;
         Result* next = new Result;      // 候选结果：确认有命中之后才顶上
@@ -1056,8 +1056,6 @@ public:
 
         size_t newCount = 0;
 
-        // 旧 result_region 只在"确实收窄成功"之后才释放。
-        // 0 命中必须能完整回滚到旧结果集 —— 否则第二次邻近搜索就没有源可用了。
         auto dropRegion = [](result_region* r) {
             if (!r) return;
             vector<uint32_t>().swap(r->slides);
@@ -1073,103 +1071,117 @@ public:
 
             const uint64_t rbase = region->region_base;
             const uint64_t rsize = region->region_size;
-            vector<uint32_t> slides = region->slides;   // 快照；旧 result 全程保持可回滚
-            sort(slides.begin(), slides.end());
+            const bool hasType = !region->types.empty();
 
-            result_region* nr = NULL;
+            // 旧地址按偏移升序并附带各自类型
+            vector<pair<uint32_t, int8_t> > olds;
+            olds.reserve(region->slides.size());
+            for (size_t k = 0; k < region->slides.size(); k++) {
+                int8_t t = (hasType && k < region->types.size() && region->types[k] > 0)
+                           ? region->types[k]
+                           : (int8_t)(prevType > 0 ? prevType : type);
+                olds.push_back(make_pair(region->slides[k], t));
+            }
+            sort(olds.begin(), olds.end(),
+                 [](const pair<uint32_t, int8_t>& a, const pair<uint32_t, int8_t>& b) {
+                     return a.first < b.first;
+                 });
+
             RegionAccessor accessor(task);
             if (!accessor.open(rbase, rsize)) continue;
 
-            uint64_t lastEnd = 0;
-            for (size_t j = 0; j < slides.size(); j++) {
-                uint64_t s = slides[j];
-                uint64_t lo = s > win ? s - win : 0;
-                uint64_t hi = s + win;
-                if (hi > rsize) hi = rsize;
-                lo = lo / (uint64_t)len * (uint64_t)len;      // 与引擎的扫描对齐一致
-                if (lo < lastEnd) lo = lastEnd;                // 合并重叠窗口，避免重复命中
-                if (lo >= hi) continue;
-                lastEnd = hi;
+            // 与上游一致的窗口扫描顺序 / lastold / lastpos / matched(map 去重+排序)
+            std::map<uint32_t, int8_t> regionMerged;
+            size_t lastold = 0;
+            int64_t lastpos = 0;
 
-                uint64_t pos = lo;
-                while (pos + (uint64_t)len <= hi) {
+            for (size_t j = 0; j < olds.size(); j++) {
+                const uint32_t curslide = olds[j].first;
+                int64_t rs = (int64_t)curslide - (int64_t)win;
+                int64_t re = (int64_t)curslide + (int64_t)win;
+                if (rs < 0) rs = 0;
+                if (re > (int64_t)rsize) re = (int64_t)rsize;
+                if (lastpos > rs) rs = lastpos;
+                if (re > lastpos) lastpos = re;
+                if (rs >= re) continue;
+
+                uint32_t foundfirst = 0, foundlast = 0;
+                size_t foundcount = 0;
+
+                // 注意：上游不把窗口起点对齐到 len（只对对齐后的正常结果等价，
+                // loadResults 等非对齐地址必须保持同样的扫描格点）
+                uint64_t pos = (uint64_t)rs;
+                const uint64_t end = (uint64_t)re;
+                while (pos + (uint64_t)len <= end) {
                     size_t available = 0;
-                    const uint8_t* p = accessor.data(pos, (size_t)len, &available);
+                    const uint8_t* p = accessor.data((uint64_t)pos, (size_t)len, &available);
                     if (!p) break;
-                    size_t usable = (size_t)min((uint64_t)available, hi - pos);
+                    size_t usable = (size_t)min((uint64_t)available, end - pos);
                     if (usable < (size_t)len) break;
 
                     vector<uint32_t> hits;
-                    // 传 pos（该本地指针对应的 region 偏移），保证命中地址正确
                     ScanMatches((uint64_t)p, usable, target, type, hits,
                                 pos, kJJMaxResults - newCount);
-                    if (!hits.empty()) {
-                        if (!nr) nr = new result_region(rbase, rsize);
-                        for (size_t k = 0; k < hits.size(); k++)
-                            nr->slides.push_back(hits[k]);
-                        if (nr->slides.size() >= kJJMaxResults) { resultLimitHit = true; break; }
+                    for (size_t k = 0; k < hits.size(); k++) {
+                        uint32_t h = hits[k];
+                        regionMerged[h] = (int8_t)type;
+                        if (foundcount == 0) foundfirst = h;
+                        foundlast = h;
+                        foundcount++;
                     }
                     uint64_t step = usable - (usable % (uint64_t)len);
                     pos += step > 0 ? step : (uint64_t)len;
+                    if (foundcount >= kJJMaxResults) break;
                 }
-                if (resultLimitHit) break;
+
+                if (foundcount) {
+                    // 上游条件：旧地址落在 (first-win, first+win) 或 (last-win, last+win)
+                    const int64_t fdown = (int64_t)foundfirst - (int64_t)win;
+                    const int64_t fup   = (int64_t)foundfirst + (int64_t)win;
+                    const int64_t ldown = (int64_t)foundlast - (int64_t)win;
+                    const int64_t lup   = (int64_t)foundlast + (int64_t)win;
+                    for (size_t o = lastold; o < olds.size(); o++) {
+                        int64_t oldslide = (int64_t)olds[o].first;
+                        if ((oldslide > fdown && oldslide < fup) ||
+                            (oldslide > ldown && oldslide < lup)) {
+                            // 同址命中保留新类型（上游会覆盖成旧类型）
+                            if (regionMerged.find(olds[o].first) == regionMerged.end())
+                                regionMerged[olds[o].first] = olds[o].second;
+                            lastold = o + 1;
+                        }
+                    }
+                }
+                if (regionMerged.size() >= kJJMaxResults) { resultLimitHit = true; break; }
             }
 
-            if (nr) {
-                // 命中先定稿（排序去重），合并旧地址时只对照真实命中
-                sort(nr->slides.begin(), nr->slides.end());
-                nr->slides.erase(unique(nr->slides.begin(), nr->slides.end()), nr->slides.end());
-
-                // 原版保留条件: 存在命中 h 使得 h - win - len < oldSlide < h + win。
-                // 用 map 按 (slide -> type) 归并：命中优先（同址保留新命中类型），
-                // 合并的旧地址保留它们自己的类型 —— 不做连锁扩散。
-                std::map<uint32_t, int8_t> merged;
-                for (size_t k = 0; k < nr->slides.size(); k++)
-                    merged[nr->slides[k]] = (int8_t)type;
-
-                const bool hasTypes = !region->types.empty();
-                for (size_t oi = 0; oi < slides.size(); oi++) {
-                    uint32_t oldSlide = slides[oi];
-                    if (merged.find(oldSlide) != merged.end()) continue;
-                    // 等价条件: 存在 h ∈ (oldSlide - win, oldSlide + win + len)
-                    bool nearHit = false;
-                    uint32_t loKey = oldSlide > win ? (uint32_t)(oldSlide - win) : 0;
-                    std::vector<uint32_t>::iterator it =
-                        std::lower_bound(nr->slides.begin(), nr->slides.end(), loKey);
-                    for (; it != nr->slides.end(); ++it) {
-                        int64_t h = (int64_t)*it;
-                        int64_t dLo = (int64_t)oldSlide - (int64_t)win;
-                        int64_t dHi = (int64_t)oldSlide + (int64_t)win + (int64_t)len;
-                        if (h > dLo && h < dHi) { nearHit = true; break; }
-                        if (h >= dHi) break;
-                    }
-                    if (!nearHit) continue;
-                    int8_t oldType = (int8_t)type;
-                    if (hasTypes && oi < region->types.size() && region->types[oi] > 0)
-                        oldType = region->types[oi];
-                    merged[oldSlide] = oldType;
-                }
-
-                nr->slides.clear();
-                nr->types.clear();
-                for (std::map<uint32_t, int8_t>::iterator it = merged.begin(); it != merged.end(); ++it) {
+            if (!regionMerged.empty()) {
+                result_region* nr = new result_region(rbase, rsize);
+                size_t room = kJJMaxResults > newCount ? (kJJMaxResults - newCount) : 0;
+                size_t taken = 0;
+                for (std::map<uint32_t, int8_t>::iterator it = regionMerged.begin();
+                     it != regionMerged.end(); ++it) {
+                    if (taken >= room) { resultLimitHit = true; break; }
                     nr->slides.push_back(it->first);
                     nr->types.push_back(it->second);
+                    taken++;
                 }
-                nr->slides.shrink_to_fit();
-                nr->types.shrink_to_fit();
-                newCount += nr->slides.size();
-                next->regions.push_back(nr);
+                if (taken) {
+                    nr->slides.shrink_to_fit();
+                    nr->types.shrink_to_fit();
+                    newCount += taken;
+                    next->regions.push_back(nr);
+                } else {
+                    delete nr;
+                }
             }
             if (resultLimitHit || newCount >= kJJMaxResults) { resultLimitHit = true; break; }
         }
 
         if (newCount == 0) {
-            // 0 命中：丢弃本轮候选，原结果集原封不动 —— 换类型 / 加大范围可以无限次重试
+            // 0 命中：丢弃本轮候选，原结果集原封不动（上游会清空，此处刻意保留）
             for (size_t i = 0; i < next->regions.size(); i++) dropRegion(next->regions[i]);
             vector<result_region*>().swap(next->regions);
             delete next;
-            lastNumberType = 0;
             return 0;
         }
 
@@ -1181,7 +1193,7 @@ public:
         next->count = newCount;
         next->regions.shrink_to_fit();
         result = next;
-        lastNumberType = type;
+        // 与上游一致：不修改 lastNumberType（当前结果类型由 types 数组记录）
         return (int)newCount;
     }
 
