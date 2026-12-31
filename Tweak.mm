@@ -420,6 +420,8 @@ FloatMenu* initFloatMenu(UIWindow* win)
     NSString* h5file = [[NSBundle mainBundle] pathForResource:@"H5Menu" ofType:@"html"];
     
     if(customHTML) {
+        // [v0.0.1] 定制插件页面保持作者原始样式，不注入 H5GG 主题 CSS
+        floatH5.themeCSSAllowed = NO;
         //第一优先级: 从网址加载H5
         if([[htmlstub lowercaseString] hasPrefix:@"http"])
             [floatH5 loadRequest:[[NSURLRequest alloc] initWithURL:[NSURL URLWithString:htmlstub]]];
@@ -429,10 +431,12 @@ FloatMenu* initFloatMenu(UIWindow* win)
             [floatH5 loadHTMLString:htmlstub baseURL:[NSURL URLWithString:@"Index"]];
         }
     } else if([[NSFileManager defaultManager] fileExistsAtPath:h5file]) {
-        //第二优先级: 从文件加载H5
+        //第二优先级: 从文件加载H5（H5GG 自带菜单页，允许主题 CSS）
+        floatH5.themeCSSAllowed = YES;
         [floatH5 loadRequest:[[NSURLRequest alloc] initWithURL:[NSURL URLWithString:h5file]]];
     } else {
-        //第三优先级: 从dylib加载H5
+        //第三优先级: 从dylib加载H5（H5GG 自带菜单页，允许主题 CSS）
+        floatH5.themeCSSAllowed = YES;
         NSString* h5gghtml = [getLLCode() isEqualToString:@"zh"] ? [NSString stringWithUTF8String:gMenuData] : [NSString stringWithUTF8String:gMenuEnData];
         NSString* jquery = [NSString stringWithUTF8String:gH5GG_JQUERY_FILEData];
         h5gghtml = [h5gghtml stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;" withString:jquery];

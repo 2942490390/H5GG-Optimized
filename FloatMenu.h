@@ -36,6 +36,7 @@ objc_method_pointer g_orig_didCreateJavaScriptContext=NULL;
 @property NSMutableDictionary* actions;
 
 @property BOOL usingCustomDialog;
+@property BOOL themeCSSAllowed;   // 仅 H5GG 自带菜单页允许注入主题 CSS；用户 HTML / 定制插件页保持原样
 @property void(^reloadAction)(void);
 
 -(void)setLocation:(CGPoint*)point;
@@ -470,11 +471,24 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 // 注入深色紧凑样式：让内嵌 H5 页面与原生玻璃 UI 视觉统一
 -(void)injectThemeCSS {
     if (![NSThread isMainThread]) return;
+    // [v0.0.1] 主题 CSS 只用于 H5GG 自带的菜单页；用户运行的 HTML 与定制插件页面
+    // 保持作者原始样式，不再被强制改色（也是「多余的遮挡层」的一部分）。
+    if (!self.themeCSSAllowed) return;
     NSString* css =
     @"(function(){"
-     "if(window.__h5ggCSS)return;window.__h5ggCSS=1;"
-     "var s=document.createElement('style');s.type='text/css';"
-     "s.textContent='"
+     "try{"
+     "if(window.__h5ggCSS)return;"
+     // [v0.0.1] didCreateJavaScriptContext 触发时 DOM 可能尚未建立
+     // （document.documentElement 为 null），正是
+     // 「JS错误: null is not an object (evaluating 'document.documentElement.appendChild')」
+     // 的来源。等待 DOM 就绪后再重试，自身异常一律吞掉，不再触发错误弹窗。
+     "function apply(){"
+       "try{"
+         "if(window.__h5ggCSS)return;"
+         "if(typeof document==='undefined'||!document||!document.documentElement){setTimeout(apply,60);return;}"
+         "window.__h5ggCSS=1;"
+         "var s=document.createElement('style');s.type='text/css';"
+         "s.textContent='"
        "html,body{background:#0e1016!important;color:#e8eaf0!important;"
          "font-family:-apple-system,HelveticaNeue!important;"
          "-webkit-text-size-adjust:100%!important;margin:0!important;padding:6px!important;}"
@@ -491,13 +505,16 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
        "hr{border:0;border-top:1px solid rgba(255,255,255,.10)!important;margin:6px 0!important;}"
        "::-webkit-scrollbar{width:4px;height:4px;}"
        "::-webkit-scrollbar-thumb{background:rgba(255,255,255,.20);border-radius:2px;}"
-       // [v14 输入修复] 旧版本 "*{-webkit-user-select:none;-webkit-touch-callout:none;}"
-       // 会连 input/textarea 一起禁掉，聚焦/光标/长按全失效 —— 这就是"脚本页输入框无法输入"的根因。
-       // 改为只对非输入元素禁用，输入框显式恢复。
+       // [v14 输入修复] 只对非输入元素禁用选择，输入框显式恢复
        "*{ -webkit-user-select:none; -webkit-touch-callout:none; }"
        "input,textarea,[contenteditable]{ -webkit-user-select:text!important; -webkit-touch-callout:default!important; }"
        "';"
-     "document.documentElement.appendChild(s);})();";
+         "document.documentElement.appendChild(s);"
+       "}catch(e){}"
+     "}"
+     "apply();"
+     "}catch(e){}"
+    "})();";
     @try { [self evalJS:css]; } @catch (NSException* e) { }
 }
 
