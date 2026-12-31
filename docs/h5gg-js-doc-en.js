@@ -235,8 +235,14 @@ h5gg.luaBridgeSetVersion(ver)
 
 h5gg.luaBridgeInit(profile)
     Resolves / validates host Lua function pointers. profile:
-    'auto' (recommended: symbol discovery then signature fallback),
-    'sky-0.16.8', 'sky-0.16.2', 'sky-7.9', 'generic'. Returns boolean.
+    'auto' (recommended): picks sky-0.17.1 / sky-0.16.9 / sky-0.16.2 by
+      verifying the 502.0 version constant + gettop machine-code signature;
+      if all fail, re-scans the main binary __TEXT for the 502.0 anchor so a
+      new game build works without recompiling;
+    'sky-0.17.1': measured 0.17.1 RVAs (Sky-Lua-Console);
+    'sky-0.16.9' / 'sky-0.16.8' (aliases): 0.16.9 main binary RVAs;
+    'sky-0.16.2': measured 0.16.2 RVAs; 'generic': dlsym discovery only.
+    Returns boolean.
 
 h5gg.luaBridgeSymtab()
     Resolves lua_* functions through Mach-O LC_SYMTAB; returns the number of
@@ -249,8 +255,12 @@ h5gg.luaBridgeDlsym()
 h5gg.luaBridgeSetOffsets(offsets)
     Sets a custom offset table relative to the image header; returns boolean.
     Keys: gettop, settop, getglobal, type, tolstring, tonumber, loadstring,
-    pcallk, pushnumber, pushstring, gettable, pop, imageIndex, baseOffset;
+    pcallk, dostring, pushnumber, pushstring, gettable, pop, imageIndex,
+    baseOffset, versionRVA, singletonRVA, stateOffset;
     values are numbers (imageIndex may be -1 for the main executable).
+    versionRVA = address of the 502.0 constant (validation & scan anchor);
+    singletonRVA/stateOffset = game singleton slot / lua_State field offset
+    for the direct chain (0.16.x=0x55CFB50, 0.17.1=0x55C07C8).
 
 h5gg.luaBridgeScan(maxStates)
     Scans target memory for lua_State candidates; returns the candidate count.

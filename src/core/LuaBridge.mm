@@ -134,6 +134,9 @@ typedef double  (*H5GG_lua_tonumber_t)(void* L, int idx);
 typedef int     (*H5GG_lua_loadstring_t)(void* L, const char* s);
 typedef int     (*H5GG_lua_pcallk_t)(void* L, int nargs, int nresults, int errfunc, void* ctx, void* k);
 typedef int     (*H5GG_lua_pcall_t)(void* L, int nargs, int nresults, int errfunc);   // Lua 5.1
+// [v16.6] luaL_dostring：游戏自带封装（loadstring + pcall 一步完成），签名 (L, script)。
+// 与 pcallk 完全不同的调用约定 —— 绝不能混用（旧代码把它 RESOLVE 成 pcallk 会崩溃）。
+typedef int     (*H5GG_lua_dostring_t)(void* L, const char* script);
 typedef void    (*H5GG_lua_pushnumber_t)(void* L, double n);
 typedef void    (*H5GG_lua_pushstring_t)(void* L, const char* s);
 typedef void    (*H5GG_lua_pushnil_t)(void* L);
@@ -211,15 +214,22 @@ return true\n";
 // 0.16.8 主二进制（Sky-iOS-Gold 2026-11-24，79.8MB）：全二进制唯一，位于 RVA 0x03C713B8
 // [v15.8] 新版本主二进制（用户提供 Sky-iOS-Gold，MD5 e5b17b9b…，76MB）：
 //   经反汇编确认 double 502.0 唯一命中于 RVA 0x03D44D08；Lua 函数族整体平移 +0x84704。
-static const uint64_t kSkyNewVersionRva      = 0x03D44D08;
-static const uint64_t kSky162VersionRva      = 0x03B931F8;
+// [v16.6] 光遇 0.17.1（Sky-Lua-Console 实测，github.com/2942490390/Sky-Lua-Console）：
+//   502.0 版本常量从 __TEXT 尾部挪到 RVA 0x03A71F40（lua_version 用 adrp+add 直接引用，
+//   全二进制唯一）；Lua 函数族整体平移（gettop 0x2D73C40 → 0x2C301EC，相对 0.16.9
+//   平移 -0x143A54）；game 引擎单例槽从 __DATA 尾部 0x055CFB50 挪到 0x055C07C8；
+//   game 对象内 lua_State 字段偏移 0x7CF8 不变。
+static const uint64_t kSkyNewVersionRva      = 0x03D44D08;   // 0.16.9
+static const uint64_t kSky171VersionRva      = 0x03A71F40;   // 0.17.1
+static const uint64_t kSky162VersionRva      = 0x03B931F8;   // 0.16.2
 // [v15.7] 关键实证：对 0.16.8 主二进制逐条反汇编确认，game 单例 slot(0x55CFB50) 与
 // 实例内 lua_State 字段偏移(0x7CF8) 与 0.16.2 **完全相同** —— Lua 函数族整体偏移了
 // +0xF510，但这两个链上常量没变。故「game 单例直链」对两版本通用。
-// v15.3~v15.6 把直链门槛写成 versionRVA==0x3B931F8（仅 0.16.2），导致 0.16.8
-// 永远走 1.5GB 盲扫，这正是「成品 dylib 能用、本桥接不行」的确切原因。
-static const uint64_t kSkySingletonRva       = 0x055CFB50;  // game 单例 slot（0.16.2/0.16.8 相同）
-static const uint64_t kSkyLuaStateOffset     = 0x7CF8;      // game 对象内 lua_State 字段偏移（同上）
+// [v16.6] 0.17.1 单例槽挪位：0x055CFB50 → 0x055C07C8（Sky-Lua-Console 头部注释）。
+// 直链必须按 profile 选择槽位；未知版本时两个槽位都尝试 + 严格校验裁决。
+static const uint64_t kSkySingletonRva       = 0x055CFB50;  // game 单例 slot（0.16.2/0.16.8/0.16.9）
+static const uint64_t kSky171SingletonRva    = 0x055C07C8;  // game 单例 slot（0.17.1，__DATA bss）
+static const uint64_t kSkyLuaStateOffset     = 0x7CF8;      // game 对象内 lua_State 字段偏移（各版本一致）
 static const uint64_t kSky168VersionRva      = 0x03C713B8;
 // [v15.8] 当前生效的版本锚点（指向用户提供的最新主二进制）
 static const uint64_t kSkyActiveVersionRva   = kSkyNewVersionRva;
@@ -246,37 +256,68 @@ static NSDictionary* H5GGProfileSky168(void)
     // 函数族相对 gettop 的距离在新旧版本完全相同（gettop→pcallk=0x2c40、→tolstring=0x1184），
     // 仅整体平移 +0x84704，故逐项 = 旧值 + 0x84704。
     return @{
-        @"gettop"     : @(0x2D73C40),   // 旧 0x2CEF53C
-        @"settop"     : @(0x2D73C68),   // 旧 0x2CEF564
-        @"getglobal"  : @(0x2D75844),   // 旧 0x2CF1140
-        @"type"       : @(0x2D74294),   // 旧 0x2CEFB90
-        @"tolstring"  : @(0x2D74DC4),   // 旧 0x2CF06C0（特征起点 +0x10）
-        @"loadstring" : @(0x2D79198),   // 旧 0x2CF4A94（3 处同形，ADR 判据唯一命中）
-        @"pcallk"     : @(0x2D76880),   // 旧 0x2CF217C
-        @"callk"      : @(0x2D767E0),   // 旧 0x2CF20DC
-        @"versionRVA" : @(kSkyActiveVersionRva),
-        @"imageIndex" : @(-1),           // -1 = 主可执行文件
-        @"baseOffset" : @(0),
-        @"note"       : @"Sky iOS (main binary MD5 e5b17b9b, all RVA re-verified by disassembly 2026-12-10)"
+        @"gettop"       : @(0x2D73C40),   // 旧 0x2CEF53C
+        @"settop"       : @(0x2D73C68),   // 旧 0x2CEF564
+        @"getglobal"    : @(0x2D75844),   // 旧 0x2CF1140
+        @"type"         : @(0x2D74294),   // 旧 0x2CEFB90
+        @"tolstring"    : @(0x2D74DC4),   // 旧 0x2CF06C0（特征起点 +0x10）
+        @"loadstring"   : @(0x2D79198),   // 旧 0x2CF4A94（3 处同形，ADR 判据唯一命中）
+        @"pcallk"       : @(0x2D76880),   // 旧 0x2CF217C
+        @"callk"        : @(0x2D767E0),   // 旧 0x2CF20DC
+        @"versionRVA"   : @(kSkyActiveVersionRva),
+        @"singletonRVA" : @(kSkySingletonRva),     // [v16.6] 直链槽位随版本
+        @"stateOffset"  : @(kSkyLuaStateOffset),
+        @"imageIndex"   : @(-1),           // -1 = 主可执行文件
+        @"baseOffset"   : @(0),
+        @"note"         : @"Sky iOS 0.16.9 (main binary MD5 e5b17b9b, all RVA re-verified by disassembly 2026-12-10)"
+    };
+}
+
+// [v16.6] 光遇 0.17.1 精确 profile —— 全部值来自 Sky-Lua-Console 实测源码
+// （github.com/2942490390/Sky-Lua-Console，FloatingWindowDylib.mm 头部常量）：
+//   dostring 0x1D493B4（游戏封装 luaL_dostring）、gettop 0x2C301EC、settop 0x2C30214、
+//   type 0x2C3083C、tolstring 0x2C3136C、getglobal 0x2C31DF8、pcallk 0x2C32E34、
+//   loadstring 0x2C35734、版本常量 0x3A71F40（502.0，lua_version 直接引用）、
+//   单例槽 0x055C07C8（__DATA bss）→ game 对象 +0x7CF8 → lua_State。
+static NSDictionary* H5GGProfileSky171(void)
+{
+    return @{
+        @"gettop"       : @(0x2C301EC),
+        @"settop"       : @(0x2C30214),
+        @"getglobal"    : @(0x2C31DF8),
+        @"type"         : @(0x2C3083C),
+        @"tolstring"    : @(0x2C3136C),
+        @"loadstring"   : @(0x2C35734),
+        @"pcallk"       : @(0x2C32E34),
+        @"dostring"     : @(0x1D493B4),
+        @"versionRVA"   : @(kSky171VersionRva),
+        @"singletonRVA" : @(kSky171SingletonRva),
+        @"stateOffset"  : @(kSkyLuaStateOffset),
+        @"imageIndex"   : @(-1),
+        @"baseOffset"   : @(0),
+        @"note"         : @"Sky iOS 0.17.1 (measured RVAs from Sky-Lua-Console, verified with 8-instruction fingerprints)"
     };
 }
 
 static NSDictionary* H5GGProfileSky79(void)
 {
     // [v15.8] 与 sky168 profile 同步到最新主二进制；保留 profile 别名兼容。
+    // [v16.6] 同步 0.16.9 直链常量。
     return @{
-        @"gettop"     : @(0x2D73C40),
-        @"settop"     : @(0x2D73C68),
-        @"getglobal"  : @(0x2D75844),
-        @"type"       : @(0x2D74294),
-        @"tolstring"  : @(0x2D74DC4),
-        @"loadstring" : @(0x2D79198),
-        @"pcallk"     : @(0x2D76880),
-        @"callk"      : @(0x2D767E0),
-        @"versionRVA" : @(kSkyActiveVersionRva),
-        @"imageIndex" : @(0),
-        @"baseOffset" : @(0),
-        @"note"       : @"Sky iOS profile (v15.8 re-verified RVA on latest main binary)"
+        @"gettop"       : @(0x2D73C40),
+        @"settop"       : @(0x2D73C68),
+        @"getglobal"    : @(0x2D75844),
+        @"type"         : @(0x2D74294),
+        @"tolstring"    : @(0x2D74DC4),
+        @"loadstring"   : @(0x2D79198),
+        @"pcallk"       : @(0x2D76880),
+        @"callk"        : @(0x2D767E0),
+        @"versionRVA"   : @(kSkyActiveVersionRva),
+        @"singletonRVA" : @(kSkySingletonRva),
+        @"stateOffset"  : @(kSkyLuaStateOffset),
+        @"imageIndex"   : @(0),
+        @"baseOffset"   : @(0),
+        @"note"         : @"Sky iOS profile (v15.8 re-verified RVA on latest main binary)"
     };
 }
 
@@ -287,17 +328,20 @@ static NSDictionary* H5GGProfileSky79(void)
 static NSDictionary* H5GGProfileSky162(void)
 {
     return @{
-        @"gettop"     : @(0x02BE002C),
-        @"settop"     : @(0x02BE0054),
-        @"type"       : @(0x02BE0680),
-        @"tolstring"  : @(0x02BE11B0),
-        @"getglobal"  : @(0x02BE1C30),
-        @"pcallk"     : @(0x02BE2C6C),
-        @"loadstring" : @(0x02BE5584),
-        @"dostring"   : @(0x01CBCAFC),   // luaL_dostring（可选，直接跑整段脚本）
-        @"imageIndex" : @(-1),           // -1 = 主可执行文件（Sky-iOS-Gold）
-        @"baseOffset" : @(0),
-        @"note"       : @"Sky 0.16.2 profile (from FloatingWindowDylib.mm); Lua 5.2"
+        @"gettop"       : @(0x02BE002C),
+        @"settop"       : @(0x02BE0054),
+        @"type"         : @(0x02BE0680),
+        @"tolstring"    : @(0x02BE11B0),
+        @"getglobal"    : @(0x02BE1C30),
+        @"pcallk"       : @(0x02BE2C6C),
+        @"loadstring"   : @(0x02BE5584),
+        @"dostring"     : @(0x01CBCAFC),   // luaL_dostring（可选，直接跑整段脚本）
+        @"versionRVA"   : @(kSky162VersionRva),
+        @"singletonRVA" : @(kSkySingletonRva),   // [v15.7] 0.16.2 与 0.16.8 单例槽相同
+        @"stateOffset"  : @(kSkyLuaStateOffset),
+        @"imageIndex"   : @(-1),           // -1 = 主可执行文件（Sky-iOS-Gold）
+        @"baseOffset"   : @(0),
+        @"note"         : @"Sky 0.16.2 profile (from FloatingWindowDylib.mm); Lua 5.2"
     };
 }
 
@@ -327,6 +371,7 @@ static NSDictionary* H5GGProfileSky162(void)
     H5GG_lua_loadstring_t  _loadstring;
     H5GG_lua_pcallk_t      _pcallk;
     H5GG_lua_pcall_t       _pcall;      // 5.1 的 lua_pcall（4 参），与 pcallk 分开保存
+    H5GG_lua_dostring_t    _dostring;   // [v16.6] luaL_dostring（游戏封装，独立执行路径）
     H5GG_lua_pushnumber_t  _pushnumber;
     H5GG_lua_pushstring_t  _pushstring;
     H5GG_lua_pushnil_t     _pushnil;
@@ -338,6 +383,8 @@ static NSDictionary* H5GGProfileSky162(void)
     CFRunLoopRef _gameRunLoop; // [v15.3] 游戏 "MainThread" 的 runloop，Lua 必须在它上面执行
     BOOL _gameLoopResolved;
     NSString* _pickLog;        // [v15.6] 每个候选 state 的执行自检结果，供 UI 直接显示
+    BOOL _autoDetectDone;      // [v16.6] 版本自动识别只做一次（__TEXT 502.0 锚点扫描有成本）
+    NSString* _autoDetectedName;
 }
 - (BOOL)resolveFunctions;
 - (uint64_t)imageHeaderForIndex:(int)index;
@@ -347,6 +394,8 @@ static NSDictionary* H5GGProfileSky162(void)
 - (BOOL)probeStateLayout:(void*)L;
 - (CFRunLoopRef)gameRunLoopForBridge;
 - (NSString*)probeStateResult:(uint64_t)address;
+- (BOOL)autoDetectSkyProfile:(NSString**)outName;   // [v16.6] 版本自动识别
+- (uint64_t)findVersionAnchor:(uint64_t)header;     // [v16.6] 502.0 锚点扫描
 @end
 
 @implementation H5GGLuaBridge
@@ -378,7 +427,7 @@ static NSDictionary* H5GGProfileSky162(void)
 {
     _gettop = NULL; _settop = NULL; _getglobal = NULL; _luaType = NULL;
     _tolstring = NULL; _tonumber = NULL; _loadstring = NULL; _pcallk = NULL;
-    _pcall = NULL;
+    _pcall = NULL; _dostring = NULL;
     _pushnumber = NULL; _pushstring = NULL; _pushnil = NULL;
     _gettable = NULL; _pop = NULL;
 }
@@ -427,20 +476,42 @@ static NSDictionary* H5GGProfileSky162(void)
 
 - (BOOL)useProfile:(NSString*)name
 {
+    // [v16.6] auto：版本自动识别（0.17.1 → 0.16.9 → 0.16.2 → 502.0 锚点兜底）。
+    // 识别成功时 _offsets 已由 autoDetectSkyProfile 填好（含 versionRVA/singletonRVA）。
+    if ([name isEqualToString:@"auto"]) {
+        NSString* detected = nil;
+        if ([self autoDetectSkyProfile:&detected]) {
+            _profile = detected ?: @"auto";
+            _luaVersion = 52;
+            return [self resolveFunctions];
+        }
+        _lastError = [NSString stringWithFormat:
+            @"版本自动识别失败：主二进制中未找到已知 502.0 版本锚点/特征。"
+             "可显式指定 profile（sky-0.17.1 / sky-0.16.9 / sky-0.16.8 / sky-0.16.2）"
+             "或用 luaBridgeSetOffsets 自定义偏移。%@", _lastError ?: @""];
+        return NO;
+    }
+
     NSDictionary* p = nil;
-    if ([name isEqualToString:@"sky-0.16.8"] || [name isEqualToString:@"sky168"] ||
-        [name isEqualToString:@"sky-16.8"] || [name isEqualToString:@"sky-0.16"]) {
-        // [v15.4] sky-0.16 现指向 0.16.8（最新实测主二进制），0.16.2 需显式指定
+    if ([name isEqualToString:@"sky-0.17.1"] || [name isEqualToString:@"sky171"] ||
+        [name isEqualToString:@"sky-17.1"] || [name isEqualToString:@"sky-0.17"]) {
+        // [v16.6] 光遇 0.17.1（Sky-Lua-Console 实测 RVA）
+        p = H5GGProfileSky171();
+    } else if ([name isEqualToString:@"sky-0.16.8"] || [name isEqualToString:@"sky168"] ||
+        [name isEqualToString:@"sky-16.8"] || [name isEqualToString:@"sky-0.16"] ||
+        [name isEqualToString:@"sky-0.16.9"] || [name isEqualToString:@"sky169"] ||
+        [name isEqualToString:@"sky-16.9"] || [name isEqualToString:@"sky"]) {
+        // [v15.4] sky-0.16 现指向 0.16.9（最新实测主二进制），0.16.2 需显式指定
         p = H5GGProfileSky168();
     } else if ([name isEqualToString:@"sky-0.16.2"] || [name isEqualToString:@"sky162"] ||
                [name isEqualToString:@"sky-16.2"]) {
         p = H5GGProfileSky162();
-    } else if ([name isEqualToString:@"sky-7.9"] || [name isEqualToString:@"sky"]) {
+    } else if ([name isEqualToString:@"sky-7.9"]) {
         p = H5GGProfileSky79();
     } else if ([name isEqualToString:@"generic"]) {
         p = @{ @"imageIndex":@(0), @"baseOffset":@(0) }; // 仅 dlsym 发现
     }
-    if (!p) { _lastError = [NSString stringWithFormat:@"未知 profile: %@", name]; return NO; }
+    if (!p) { _lastError = [NSString stringWithFormat:@"未知 profile: %@（可用: auto / sky-0.17.1 / sky-0.16.9 / sky-0.16.2 / generic）", name]; return NO; }
     [_offsets removeAllObjects];
     [_offsets addEntriesFromDictionary:p];
     _profile = name;
@@ -483,6 +554,8 @@ static NSDictionary* H5GGProfileSky162(void)
 // 前向声明：符号表扫描同样需要校验地址可执行，避免拿到脏地址当函数指针
 static BOOL H5GGIsExecutablePointer(uint64_t addr);
 static BOOL H5GGIsReadableRange(uint64_t addr, uint64_t len);
+// [v16.6] autoDetect 需要（定义在特征表区）
+static BOOL H5GGTextSectionRange(uint64_t header, uint64_t* outStart, uint64_t* outSize);
 // [v15.5] 特征表定义在文件后部（需完整数组定义），这里只声明入口：
 // 特征唯一命中即采用；命中不到再逐字节复核 profile 地址，且**只作废失败的那一个**。
 static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5]);
@@ -505,6 +578,130 @@ static BOOL H5GGStrictLuaGettop(uint64_t addr)
         0x08,0x01,0x09,0xCB, 0x08,0x41,0x00,0xD1
     };
     return memcmp((const void*)(uintptr_t)addr, sig, sizeof(sig)) == 0;
+}
+
+// [v16.6] 版本锚点扫描（Sky-Lua-Console DiscoverLuaProfile 的 versionAnchor 思路）：
+// 光遇把 Lua 5.2 的版本常量 double 502.0 放在 __TEXT（lua_version 用 adrp+add 直接引用，
+// 各版本全二进制唯一）。游戏再更新时旧 profile 的 versionRVA 失效，扫描内存里
+// 「指向 502.0 的指针」将永远 0 命中 —— 这里就地重取锚点，实现跨小版本自适配。
+// 要求唯一命中；命中即返回 RVA（相对 header），否则 0。
+- (uint64_t)findVersionAnchor:(uint64_t)header
+{
+    if (!header) return 0;
+    // 取 __TEXT 段运行时区间（502.0 是只读常量，必在 __TEXT）
+    uint64_t start = 0, size = 0;
+    const struct mach_header_64* hdr = (const struct mach_header_64*)(uintptr_t)header;
+    if (!hdr || hdr->magic != MH_MAGIC_64) return 0;
+    const uint8_t* p = (const uint8_t*)hdr + sizeof(struct mach_header_64);
+    const uint8_t* end = p + hdr->sizeofcmds;
+    for (uint32_t c = 0; c < hdr->ncmds && p + 8 <= end; c++) {
+        uint32_t cmd = *(const uint32_t*)p;
+        uint32_t cmdsize = *(const uint32_t*)(p + 4);
+        if (cmdsize < 8 || p + cmdsize > end) break;
+        if (cmd == LC_SEGMENT_64) {
+            const struct segment_command_64* seg = (const struct segment_command_64*)p;
+            if (strcmp(seg->segname, "__TEXT") == 0) {
+                // 主可执行文件 __TEXT vmaddr = 0（slide=header），内存基址即 header
+                // （与 H5GGTextSectionRange 的 sect->addr - seg->vmaddr 换算一致）
+                start = header;
+                size = seg->vmsize;
+            }
+            break;
+        }
+        p += cmdsize;
+    }
+    if (!start || size < 0x1000) return 0;
+
+    // double 502.0 = 0x407F600000000000（little-endian 8 字节；已用 IEEE754 复核，
+    // 501.0=..50 7F 40 / 503.0=..70 7F 40，同族常量不会误命中）
+    static const uint8_t k502[8] = { 0x00,0x00,0x00,0x00,0x00,0x60,0x7F,0x40 };
+    uint64_t found = 0;
+    int hits = 0;
+    const uint8_t* base = (const uint8_t*)(uintptr_t)start;
+    // 8 字节对齐步进：常量由 adrp+add 引用，必对齐；比对前先看首字节降低误报
+    for (uint64_t off = 0; off + 8 <= size; off += 8) {
+        if (memcmp(base + off, k502, 8) != 0) continue;
+        found = off;
+        hits++;
+        if (hits > 1) break;
+    }
+    if (hits == 1) return found;
+    return 0;
+}
+
+// [v16.6] 版本自动识别：game 更新后旧 profile 全部失效时的自救路径。
+// ① 依次验证已知 profile：versionRVA 处 double==502.0 + gettop 严格特征匹配；
+// ② 全部失败 → 502.0 锚点重扫 + gettop 特征定位 → 动态 profile（其余函数由
+//    H5GGRefineLuaFunctions 的机器码特征恢复）。
+// 成功时已写入 _offsets 并返回 YES（outName 给出识别出的版本名）。
+- (BOOL)autoDetectSkyProfile:(NSString**)outName
+{
+    if (_autoDetectDone) {
+        if (outName) *outName = _autoDetectedName;
+        return _autoDetectedName != nil;
+    }
+    _autoDetectDone = YES;
+    _autoDetectedName = nil;
+
+    uint64_t header = [self imageHeaderForIndex:-1];
+    if (!header) { if (outName) *outName = nil; return NO; }
+
+    // ---- ① 已知 profile 逐一验证（新 → 旧）----
+    NSArray* profiles = @[ H5GGProfileSky171(), H5GGProfileSky168(), H5GGProfileSky162() ];
+    NSArray* names = @[ @"sky-0.17.1", @"sky-0.16.9", @"sky-0.16.2" ];
+    for (NSUInteger i = 0; i < profiles.count; i++) {
+        NSDictionary* prof = profiles[i];
+        uint64_t verRva = [prof[@"versionRVA"] unsignedLongLongValue];
+        uint64_t gettopRva = [prof[@"gettop"] unsignedLongLongValue];
+        if (!verRva || !gettopRva) continue;
+        double ver = 0;
+        if (!H5GGReadMem(mach_task_self(), header + verRva, &ver, 8) || ver != 502.0) continue;
+        if (!H5GGStrictLuaGettop(header + gettopRva)) continue;
+        [_offsets removeAllObjects];
+        [_offsets addEntriesFromDictionary:prof];
+        _autoDetectedName = names[i];
+        if (outName) *outName = _autoDetectedName;
+        return YES;
+    }
+
+    // ---- ② 锚点重扫：游戏更新到未知小版本时的兜底 ----
+    uint64_t anchor = [self findVersionAnchor:header];
+    if (anchor) {
+        // gettop 特征在 __text 上定位（首字节 0xFD 预筛 + 28 字节比对，唯一命中才可信；
+        // 与 H5GGScanLuaSignatures 同思路，但此处只需要 gettop，避免引入对后置类型的依赖）
+        uint64_t ts = 0, tsz = 0;
+        if (H5GGTextSectionRange(header, &ts, &tsz)) {
+            static const uint8_t sig[] = {
+                0xFD,0x7B,0xBF,0xA9, 0xFD,0x03,0x00,0x91,
+                0x08,0x08,0x40,0xF9, 0x09,0x10,0x40,0xF9, 0x29,0x01,0x40,0xF9,
+                0x08,0x01,0x09,0xCB, 0x08,0x41,0x00,0xD1
+            };
+            uint64_t hit = 0;
+            int n = 0;
+            const uint8_t* tb = (const uint8_t*)(uintptr_t)ts;
+            for (uint64_t off = 0; off + sizeof(sig) <= tsz; off += 4) {
+                if (tb[off] != 0xFD) continue;               // 首字节预筛（约 1/256）
+                if (memcmp(tb + off, sig, sizeof(sig)) != 0) continue;
+                hit = ts + off;
+                n++;
+                if (n > 1) break;
+            }
+            if (n == 1 && hit) {
+                [_offsets removeAllObjects];
+                _offsets[@"gettop"]       = @(hit);
+                _offsets[@"versionRVA"]   = @(anchor);
+                _offsets[@"stateOffset"]  = @(kSkyLuaStateOffset);
+                _offsets[@"imageIndex"]   = @(-1);
+                _offsets[@"baseOffset"]   = @(0);
+                _offsets[@"note"]         = @"auto-detected (502.0 anchor + gettop signature)";
+                _autoDetectedName = [NSString stringWithFormat:@"auto-0x%llX", anchor];
+                if (outName) *outName = _autoDetectedName;
+                return YES;
+            }
+        }
+    }
+    if (outName) *outName = nil;
+    return NO;
 }
 
 // v11 崩溃根因（真实崩溃日志指向 -[H5GGRunner ensureContainer]，但桥接页"初始化"
@@ -600,6 +797,7 @@ static BOOL H5GGStrictLuaGettop(uint64_t addr)
             H5GG_SYM(_loadstring, "luaL_loadstring")
             H5GG_SYM(_pcallk,     "lua_pcallk")
             H5GG_SYM(_pcall,      "lua_pcall")
+            H5GG_SYM(_dostring,   "luaL_dostring")   // [v16.6]
             H5GG_SYM(_pushnumber, "lua_pushnumber")
             H5GG_SYM(_pushstring, "lua_pushstring")
             H5GG_SYM(_pushnil,    "lua_pushnil")
@@ -633,6 +831,7 @@ static BOOL H5GGStrictLuaGettop(uint64_t addr)
     TRY_DLSYM(_loadstring, "luaL_loadstring");
     TRY_DLSYM(_pcallk,     "lua_pcallk");
     if (!_pcallk) TRY_DLSYM(_pcallk, "lua_pcall");
+    TRY_DLSYM(_dostring,   "luaL_dostring");   // [v16.6] 独立执行路径
     TRY_DLSYM(_pushnumber, "lua_pushnumber");
     TRY_DLSYM(_pushstring, "lua_pushstring");
     TRY_DLSYM(_pushnil,    "lua_pushnil");
@@ -799,8 +998,41 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
     RESOLVE(_loadstring, "loadstring");
     RESOLVE(_pcallk,     "pcallk");
     RESOLVE(_pcall,      "pcall");
-    if (!_pcallk) RESOLVE(_pcallk, "dostring");
+    // [v16.6] dostring 是独立执行路径（签名 (L, script)），绝不与 pcallk 混用。
+    // 旧代码 `if (!_pcallk) RESOLVE(_pcallk, "dostring")` 会把 2 参函数按 6 参
+    // pcallk 调用 → 把 0/负数当 script 指针 → EXC_BAD_ACCESS。
+    RESOLVE(_dostring,   "dostring");
 #undef RESOLVE
+
+    // [v16.6] getglobal / type 复核（防 stale RVA 野调用）：
+    // profile 里这两个 RVA 没有机器码特征可复核（特征表只覆盖 5 个核心函数），
+    // 游戏更新后旧值仍落在 __text 内被 RESOLVE 采用 → probe/execute 调用野指针。
+    // 语义判据（版本无关，0.16.x/0.17.1 反汇编实证）：函数入口 64 字节内必须存在
+    //   getglobal: ldr x?,[x0,#0x18]  读 L->l_G（0xF9400C00|Rt，掩码 0xFFFFFFE0 清 Rt）
+    //   type:      ldr x?,[x0,#0x20]  读 L->ci （0xF9401000|Rt）
+    // 不符即清零 —— probe 自动退回 loadstring 自举路径，绝不调用野指针。
+    if (_getglobal) {
+        BOOL ok = NO;
+        const uint32_t* w = (const uint32_t*)(uintptr_t)_getglobal;
+        if (H5GGIsExecutablePointer((uint64_t)w) &&
+            H5GGIsExecutablePointer((uint64_t)w + 64)) {
+            for (int k = 0; k < 16; k++) {
+                if ((w[k] & 0xFFFFFFE0u) == 0xF9400C00u) { ok = YES; break; }
+            }
+        }
+        if (!ok) _getglobal = NULL;
+    }
+    if (_luaType) {
+        BOOL ok = NO;
+        const uint32_t* w = (const uint32_t*)(uintptr_t)_luaType;
+        if (H5GGIsExecutablePointer((uint64_t)w) &&
+            H5GGIsExecutablePointer((uint64_t)w + 64)) {
+            for (int k = 0; k < 16; k++) {
+                if ((w[k] & 0xFFFFFFE0u) == 0xF9401000u) { ok = YES; break; }
+            }
+        }
+        if (!ok) _luaType = NULL;
+    }
 
     // [v15.4] 关键升级：把「地址落在可执行段」提升为「函数体确实匹配该函数」。
     // 旧的 H5GGIsExecutablePointer 只能证明地址可执行，无法排除 stale profile
@@ -826,13 +1058,15 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
         _symbolSource = @"mismatch";
     }
 
-    BOOL hasCall = (_pcallk != NULL) || (_pcall != NULL);
+    // [v16.6] dostring 算作独立调用路径：游戏封装（loadstring+pcall 一步完成），
+    // 不需要 loadstring/pcallk 也可完整执行脚本（0.16.2 / 0.17.1 均实测提供）。
+    BOOL hasCall = (_pcallk != NULL) || (_pcall != NULL) || (_dostring != NULL);
     if ([_symbolSource isEqualToString:@"none"] &&
         (_gettop || _settop || _getglobal || _loadstring)) _symbolSource = @"offsets";
-    // [v15.4] 执行一段 Lua 脚本只需 gettop/settop/tolstring/loadstring/pcallk 这 5 个；
-    // getglobal / type 用于深度校验（读 game 全局、类型判定），缺失时降级为「试执行」，
-    // 不再一刀切判失败 —— 特征扫描模式只能恢复前 5 个，但要保证仍可工作。
-    BOOL canRun  = _gettop && _settop && _tolstring && _loadstring && hasCall;
+    // [v15.4] 执行一段 Lua 脚本需 gettop/settop/tolstring + 调用函数；
+    // pcall 路径另需 loadstring，dostring 路径一步完成不需要它。
+    BOOL canRun  = _gettop && _settop && _tolstring && hasCall &&
+                   (_loadstring || _dostring);
     BOOL canDeep = canRun && _getglobal && _luaType;
     BOOL ok = canRun;
 
@@ -841,8 +1075,8 @@ static NSString* H5GGSafeLuaError(void* L, H5GG_lua_tolstring_t tolstring,
         if (!_gettop) [missing addObject:@"gettop"];
         if (!_settop) [missing addObject:@"settop"];
         if (!_tolstring) [missing addObject:@"tolstring"];
-        if (!_loadstring) [missing addObject:@"loadstring"];
-        if (!hasCall) [missing addObject:@"pcall/pcallk"];
+        if (!_loadstring && !_dostring) [missing addObject:@"loadstring/dostring"];
+        if (!hasCall) [missing addObject:@"pcall/pcallk/dostring"];
         _lastError = [NSString stringWithFormat:
             @"Lua 函数解析不完整（缺少 %@）。该游戏的 Lua 常被静态链入并 strip；"
              "若版本表已过期，请更新 profile 或按版本填入自定义偏移。",
@@ -1315,20 +1549,53 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     uint64_t versionRva = [_offsets[@"versionRVA"] unsignedLongLongValue];
     if (!versionRva) versionRva = kSkyActiveVersionRva;
 
+    uint64_t header = (port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
+
+    // [v16.6] version 锚点自适配：profile 的 versionRVA 处不是 502.0（游戏更新到
+    // 未知小版本）时，就地扫 __TEXT 找唯一 502.0 锚点并写回 —— 否则下面的
+    // 「搜指向 version 常量的指针」会永远 0 命中（0.16.9→0.17.1 的确切故障）。
+    if (header) {
+        double ver = 0;
+        if (H5GGReadMem(port, header + versionRva, &ver, 8) && ver != 502.0) {
+            uint64_t anchor = [self findVersionAnchor:header];
+            if (anchor && anchor != versionRva) {
+                _offsets[@"versionRVA"] = @(anchor);
+                versionRva = anchor;
+                gH5GGDiag = [NSString stringWithFormat:
+                    @"version anchor re-discovered: 0x%llX", anchor];
+            }
+        }
+    }
+
+    // [v16.6] game 单例直链：槽位/RVA 随版本变化 ——
+    //   0.16.x = 0x055CFB50，0.17.1 = 0x055C07C8（Sky-Lua-Console 实测）。
+    // profile 有 singletonRVA 就用它；否则两个已知槽位都尝试，由 9 项严格校验裁决。
     // [v16.2] game 单例直链，改用与参考源码一致的 9 项精确校验（stackSize/stackLast/
     // mainthread==candidate/version 地址+502.0）。旧的 H5GGFindSkyStateDirect 用松散
-    // 校验，会误收假对象。这里直接复刻参考版：header+0x55CFB50 -> gameObject -> +0x7CF8 -> L。
-    uint64_t header = (port == mach_task_self()) ? [self imageHeaderForIndex:-1] : 0;
+    // 校验，会误收假对象。这里直接复刻参考版：header+槽位 -> gameObject -> +0x7CF8 -> L。
     if (header) {
-        uint64_t slot = header + kSkySingletonRva;
-        uint64_t gameObject = 0, candidate = 0;
-        if (H5GGReadMem(port, slot, &gameObject, 8) && gameObject &&
-            H5GGReadMem(port, gameObject + kSkyLuaStateOffset, &candidate, 8) && candidate) {
-            if (H5GGValidateLuaMainState(candidate, header, versionRva, port) == 0) {
-                [_candidates addObject:@(candidate)];
-                gH5GGDiag = [NSString stringWithFormat:@"direct=0x%llX game=0x%llX", candidate, gameObject];
-            } else {
-                gH5GGDiag = @"direct rejected by strict validation";
+        uint64_t singletonRva = [_offsets[@"singletonRVA"] unsignedLongLongValue];
+        uint64_t stateOffset  = [_offsets[@"stateOffset"] unsignedLongLongValue];
+        if (!stateOffset) stateOffset = kSkyLuaStateOffset;
+        NSArray<NSNumber*>* slots = singletonRva
+            ? @[ @(singletonRva) ]
+            : @[ @(kSky171SingletonRva), @(kSkySingletonRva) ];
+        for (NSNumber* slotRva in slots) {
+            if (_candidates.count) break;   // 任一槽位直链成功即停
+            uint64_t slot = header + slotRva.unsignedLongLongValue;
+            uint64_t gameObject = 0, candidate = 0;
+            if (H5GGReadMem(port, slot, &gameObject, 8) && gameObject &&
+                H5GGReadMem(port, gameObject + stateOffset, &candidate, 8) && candidate) {
+                if (H5GGValidateLuaMainState(candidate, header, versionRva, port) == 0) {
+                    [_candidates addObject:@(candidate)];
+                    gH5GGDiag = [NSString stringWithFormat:
+                        @"direct=0x%llX game=0x%llX slot=0x%llX",
+                        candidate, gameObject, slotRva.unsignedLongLongValue];
+                } else if (!gH5GGDiag.length) {
+                    gH5GGDiag = [NSString stringWithFormat:
+                        @"direct slot=0x%llX rejected by strict validation",
+                        slotRva.unsignedLongLongValue];
+                }
             }
         }
     }
@@ -1411,7 +1678,9 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     NSMutableArray* log = [NSMutableArray arrayWithCapacity:_candidates.count];
     NSInteger picked = -1;
     NSInteger fallback = -1;          // 能执行但暂时看不到 game（例如还没进场景）
-    BOOL canProbe = (_gettop && _settop && _tolstring && _loadstring && (_pcallk || _pcall));
+    // [v16.6] dostring 也是一条完整执行路径（游戏封装，一步编译+执行）
+    BOOL canProbe = (_gettop && _settop && _tolstring &&
+                     (_loadstring || _dostring) && (_pcallk || _pcall || _dostring));
     if (canProbe) {
         for (NSUInteger i = 0; i < _candidates.count; i++) {
             uint64_t a = [_candidates[i] unsignedLongLongValue];
@@ -1492,8 +1761,20 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
                     out = (ty > 0) ? @"table" : @"nil";
                     return;
                 }
-                // 兜底：无 getglobal 时用 loadstring 自举
-                if (!_tolstring || !_loadstring || (!_pcallk && !_pcall)) { _settop(L, oldTop); return; }
+                // 兜底：无 getglobal 时用执行自举判 game
+                if (!_tolstring || (!_pcallk && !_pcall && !_dostring)) { _settop(L, oldTop); return; }
+                // [v16.6] 优先 dostring（游戏封装，一步完成，无需 loadstring）
+                if (_dostring) {
+                    int st = _dostring(L, "return select(2,pcall(type,game))");
+                    if (st == 0) {
+                        size_t len = 0;
+                        const char* s = _tolstring(L, -1, &len);
+                        if (s && len && len < 128)
+                            out = [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+                    }
+                    _settop(L, oldTop);
+                    return;
+                }
                 int st = _loadstring(L, "local ok,t=pcall(type,game); if ok then return t end; return 'ERR:'..tostring(t)");
                 if (st != 0) { _settop(L, oldTop); return; }
                 st = (_luaVersion == 51 && _pcall) ? _pcall(L, 0, 1, 0)
@@ -1632,7 +1913,9 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
         [candidateList addObject:[NSString stringWithFormat:@"0x%llX", num.unsignedLongLongValue]];
     }
     d[@"candidateList"] = candidateList;
-    d[@"functionsReady"] = @(_gettop && _settop && _getglobal && _luaType && _tolstring && _loadstring && (_pcallk || _pcall));
+    // [v16.6] dostring 计入执行能力（游戏封装 loadstring+pcall 一步完成）
+    d[@"functionsReady"] = @(_gettop && _settop && _tolstring &&
+                             (_loadstring || _dostring) && (_pcallk || _pcall || _dostring));
     d[@"helpersInstalled"] = @(_helpersInstalled);
     d[@"error"] = _lastError ?: @"";
     // [v11] 诊断字段：让 UI 能明确告诉用户"卡在哪一步"
@@ -1641,7 +1924,8 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     // [v15.6] 真实「能力」而非「指针个数」。
     // 旧版把 12 个函数指针全绿当成可用前提，但特征扫描天生只恢复 5 个，
     // 于是界面长期显示 5/12、8/12，用户以为坏了 —— 实际早就能跑。
-    BOOL canExec  = _gettop && _settop && _tolstring && _loadstring && (_pcallk || _pcall);
+    BOOL canExec  = _gettop && _settop && _tolstring &&
+                    (_loadstring || _dostring) && (_pcallk || _pcall || _dostring);
     BOOL canRead  = canExec || (_getglobal && _luaType);
     BOOL canCall  = canExec;
     int caps = 0;
@@ -1669,7 +1953,7 @@ static uint32_t H5GGRefineLuaFunctions(uint64_t mainHdr, uint64_t* io[5])
     // 否则特征扫描路径永远显示「核心 6/7」，把可用状态误报成故障。
     int core = 0;
     if (_gettop) core++; if (_settop) core++; if (_tolstring) core++;
-    if (_loadstring) core++; if (_pcallk || _pcall) core++;
+    if (_loadstring || _dostring) core++; if (_pcallk || _pcall || _dostring) core++;
     d[@"coreResolved"] = @(core);
     d[@"coreTotal"] = @(5);
     // [v15.5] 逐函数地址：出问题时一眼能看出「哪个函数是 0 / 哪个地址跑偏」，
@@ -1771,7 +2055,9 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
     NSString* safeCode = H5GGSanitizeCode(code);
     if (!safeCode) return @"代码为空或类型无效（需非空字符串，且长度 < 1MB）";
     if (!_luaState) return @"未设置 lua_State（先 luaBridgeScan / luaBridgeSetState）";
-    if (!_gettop || !_settop || !_loadstring || (!_pcallk && !_pcall) || !_tolstring) {
+    // [v16.6] pcall 路径需要 loadstring；dostring 路径一步完成、两者都不需要 loadstring
+    if (!_gettop || !_settop || !_tolstring ||
+        (!_pcallk && !_pcall && !_dostring) || (!_loadstring && !_dostring)) {
         return @"Lua 函数指针未就绪（先 luaBridgeInit / luaBridgeSetOffsets / luaBridgeDlsym）";
     }
     if (_port != mach_task_self()) {
@@ -1804,17 +2090,31 @@ static BOOL H5GGRunOnGameSync(CFRunLoopRef rl, dispatch_block_t block, NSTimeInt
         @synchronized (self) {
         @try {
             oldTop = _gettop(L);
-            // 复刻反汇编 ExecuteLuaProgram：loadstring → pcall → 取错 → 恢复栈
-            int st = _loadstring(L, safeCode.UTF8String);
-            if (st != 0) {
-                error = H5GGSafeLuaError(L, _tolstring, _luaType, @"loadstring 编译失败");
-            } else {
-                if (_luaVersion == 51 && _pcall)      st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
-                else if (_pcallk)                     st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
-                else                                  st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
+            // [v16.6] 执行路径裁决（按可用函数组合，绝不混用调用约定）：
+            //   ① loadstring + pcall/pcallk —— 标准路径（保留 MULTRET 返回值）；
+            //   ② dostring —— 游戏封装 luaL_dostring（loadstring+pcall 一步完成），
+            //      在 loadstring 或 pcall 缺失时仍可完整执行（0.16.2/0.17.1 均提供）。
+            //     失败时错误消息在栈顶，用 tolstring 取回。
+            // 旧代码把 dostring RESOLVE 成 pcallk 调用（签名不同）→ EXC_BAD_ACCESS。
+            BOOL havePcall = (_pcallk != NULL) || (_pcall != NULL);
+            if (_loadstring && havePcall) {
+                int st = _loadstring(L, safeCode.UTF8String);
                 if (st != 0) {
-                    error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 执行失败");
+                    error = H5GGSafeLuaError(L, _tolstring, _luaType, @"loadstring 编译失败");
+                } else {
+                    if (_luaVersion == 51 && _pcall)      st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
+                    else if (_pcallk)                     st = _pcallk(L, 0, H5GG_LUA_MULTRET, 0, NULL, NULL);
+                    else                                  st = _pcall(L, 0, H5GG_LUA_MULTRET, 0);
+                    if (st != 0) {
+                        error = H5GGSafeLuaError(L, _tolstring, _luaType, @"pcall 执行失败");
+                    }
                 }
+            } else if (_dostring) {
+                int st = _dostring(L, safeCode.UTF8String);
+                if (st != 0)
+                    error = H5GGSafeLuaError(L, _tolstring, _luaType, @"dostring 执行失败");
+            } else {
+                error = @"无可用的执行函数（需要 loadstring+pcall/pcallk 或 dostring）";
             }
         }
         @catch (NSException* ex) {

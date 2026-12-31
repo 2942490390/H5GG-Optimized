@@ -221,8 +221,13 @@ h5gg.luaBridgeSetVersion(ver)
 
 h5gg.luaBridgeInit(profile)
     解析 / 校验宿主 Lua 函数指针。profile:
-    'auto'（推荐，先符号发现再按函数签名回退）、'sky-0.16.8'、'sky-0.16.2'、
-    'sky-7.9'、'generic'。返回是否初始化成功（布尔）。
+    'auto'（推荐）：按「502.0 版本锚点 + gettop 机器码特征」自动识别
+      sky-0.17.1 / sky-0.16.9 / sky-0.16.2，全部失效时就地扫主二进制 __TEXT
+      重取 502.0 锚点自适配新版本（无需改源码重编译）；
+    'sky-0.17.1'：光遇 0.17.1 实测 RVA（Sky-Lua-Console）；
+    'sky-0.16.9' / 'sky-0.16.8'（同义）：0.16.9 主二进制实测 RVA；
+    'sky-0.16.2'：0.16.2 实测 RVA；'generic'：仅 dlsym 发现。
+    返回是否初始化成功（布尔）。
 
 h5gg.luaBridgeSymtab()
     通过 Mach-O LC_SYMTAB 符号表查找 lua_* 函数，返回新解析到的函数数量。
@@ -233,8 +238,11 @@ h5gg.luaBridgeDlsym()
 h5gg.luaBridgeSetOffsets(offsets)
     设置自定义偏移表（相对 image header），返回是否成功。
     可用键: gettop, settop, getglobal, type, tolstring, tonumber, loadstring,
-    pcallk, pushnumber, pushstring, gettable, pop, imageIndex, baseOffset；
+    pcallk, dostring, pushnumber, pushstring, gettable, pop, imageIndex,
+    baseOffset, versionRVA, singletonRVA, stateOffset；
     值均为数字（imageIndex 可省略，-1 表示主可执行文件）。
+    versionRVA = 502.0 版本常量地址（状态校验与扫描锚点）；singletonRVA/stateOffset =
+    game 单例槽 / lua_State 字段偏移（直链用；0.16.x=0x55CFB50、0.17.1=0x55C07C8）。
 
 h5gg.luaBridgeScan(maxStates)
     扫描目标进程内存定位 lua_State 候选，返回候选数量。

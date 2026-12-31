@@ -1175,11 +1175,11 @@ NSString* makeDYLIB(NSString* iconfile, NSString* htmlfile);
     H5GGLuaBridge* b = [self hostLuaBridge];
     if (profile.length == 0) profile = @"auto";
     if ([profile isEqualToString:@"auto"]) {
-        // v15：符号发现（dlsym + LC_SYMTAB）之后，若游戏 Lua 被 strip（光遇等），
-        // resolveFunctions 会做「验证性 profile 回退」：逐个 image 用 sky-7.9 相对偏移
-        // 定位候选 gettop，并用反汇编函数序言签名校验，命中才套用全套偏移。
-        // 这不同于 v11 的「盲目套偏移」（那会跳到随机函数导致初始化崩溃）：
-        // 这里必须先通过机器码签名，校验不过宁可如实返回 NO。
+        // [v16.6] 版本自动识别：按 502.0 版本锚点 + gettop 机器码特征在
+        // 0.17.1 / 0.16.9 / 0.16.2 profile 中选择，全部失败时扫 __TEXT 重取锚点
+        // （Sky-Lua-Console 自适配思路），游戏更新无需改源码重编译。
+        if ([b useProfile:@"auto"]) return YES;
+        // 识别失败（非 Sky 或结构未知）：退回 generic 仅 dlsym 发现，如实报错
         return [b useProfile:@"generic"];
     }
     return [b useProfile:profile];

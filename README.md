@@ -79,7 +79,14 @@ Runs scripts against the target game's own `lua_State` (injected into the game p
 - Game global check uses native `lua_getglobal(L,"game")` + `lua_type` (not a loadstring chunk),
   and re-checks on every execution so it self-heals when the game switches states.
 - Auto-bootstraps on entering the Bridge tab: init → scan → bind, no manual button sequence.
-- 0.16.9 Lua API RVA verified by disassembly (gettop `0x2D73C40`, version `0x3D44D08`, etc.).
+- **Version auto-detect (v0.0.1):** `auto` picks the profile by verifying the 502.0 version
+  constant + gettop machine-code signature — built-in measured RVAs for **Sky 0.17.1**
+  (from [Sky-Lua-Console](https://github.com/2942490390/Sky-Lua-Console): gettop `0x2C301EC`,
+  version `0x3A71F40`, singleton `0x55C07C8`) and **0.16.9** (gettop `0x2D73C40`,
+  version `0x3D44D08`, singleton `0x55CFB50`); unknown builds fall back to re-scanning `__TEXT`
+  for the unique 502.0 anchor, so new game builds work without recompiling.
+- Direct chain tries the profile's singleton slot (both known slots otherwise), and `luaL_dostring`
+  is an independent execution path (never aliased to `pcallk` — different calling convention).
 
 ```javascript
 h5gg.luaBridgeExec([
